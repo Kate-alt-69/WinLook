@@ -46,8 +46,7 @@ use wl_wlde::DesktopItemKind;
 use wl_wlde_win32::{
     enumerate_desktop_items, enumerate_monitors, is_same_desktop_host, monitor_desktop_host,
     watch_desktop_folders, DesktopFolder, DesktopInventoryItem, DesktopInventoryWaitResult,
-    DesktopInventoryWakeSignal, DesktopInventoryWatcher, DesktopNamespaceItemKind,
-    DesktopViewProbe,
+    DesktopInventoryWakeSignal, DesktopNamespaceItemKind, DesktopViewProbe,
 };
 
 #[cfg(windows)]
