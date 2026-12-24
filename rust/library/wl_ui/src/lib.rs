@@ -266,6 +266,8 @@ pub fn manager_app() -> UiApplication {
     application.initial_page("home")
 }
 
+#[cfg(feature = "linux")]
+pub mod linux;
 #[cfg(feature = "tauri2")]
 pub mod tauri2;
 #[cfg(feature = "windows10")]

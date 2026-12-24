@@ -8,6 +8,7 @@
 |---|---|---|
 | `wl_ui::windows10` | `windows10` | Lightweight native Win32 / User32 |
 | `wl_ui::windows11` | `windows11` | Native WinUI 3 / Windows Reactor |
+| `wl_ui::linux` | `linux` | Native GTK 4 / GTK 3 / X11 (dynamic runtime loading) |
 | `wl_ui::tauri2` | `tauri2` | Existing Tauri 2 application |
 | `wl_ui::windows7` | `windows7` | Experimental classic Win32 / custom Rust target |
 | `wl_ui::windows8` | `windows8` | Alias of the classic Win32 backend |
