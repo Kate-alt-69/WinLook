@@ -1,9 +1,9 @@
 //! Initial BGW runtime host loop.
 //!
 //! The current runtime slice owns Explorer host monitoring, bounded Desktop
-//! inventory refresh and validated local WLDE Group/layout state loading.
-//! Wallpaper rendering, Shell hooks, Manager IPC and startup registration are
-//! separate implementation stages.
+//! inventory refresh, validated local WLDE state loading and a dedicated
+//! out-of-context WinEvent native window-event observer. WLDE's ExplorerBrowser STA
+//! remains separate from BGW's native event-pump thread.
 
 use std::fmt;
 #[cfg(windows)]
@@ -21,6 +21,9 @@ mod desktop_sta;
 mod desktop_store;
 #[cfg(windows)]
 mod desktop_view_worker;
+#[cfg(any(windows, test))]
+mod event_router;
+mod native_event_pump;
 pub use desktop_store::{
     DesktopItemIdentityRecord, DesktopStateSnapshot, DesktopStateStore, DesktopStateStoreError,
 };
@@ -32,12 +35,19 @@ use desktop_namespace_worker::{DesktopNamespaceWorker, DesktopNamespaceWorkerPol
 #[cfg(windows)]
 use desktop_view_worker::{DesktopViewWorker, DesktopViewWorkerPoll};
 #[cfg(windows)]
+use event_router::{EventKindFilter, EventMailbox, EventRouter, DEFAULT_EVENT_MAILBOX_CAPACITY};
+#[cfg(windows)]
+use native_event_pump::NativeEventPump;
+#[cfg(windows)]
+use wl_traton::{TranslationProvider, WinEventCategory};
+#[cfg(windows)]
 use wl_wlde::DesktopItemKind;
 #[cfg(windows)]
 use wl_wlde_win32::{
     enumerate_desktop_items, enumerate_monitors, is_same_desktop_host, monitor_desktop_host,
-    watch_desktop_folders, DesktopFolder, DesktopInventoryItem, DesktopInventoryWatcher,
-    DesktopNamespaceItemKind, DesktopViewProbe,
+    watch_desktop_folders, DesktopFolder, DesktopInventoryItem, DesktopInventoryWaitResult,
+    DesktopInventoryWakeSignal, DesktopInventoryWatcher, DesktopNamespaceItemKind,
+    DesktopViewProbe,
 };
 
 #[cfg(windows)]
@@ -98,7 +108,228 @@ pub fn run() -> Result<(), BgwRuntimeError> {
 }
 
 #[cfg(windows)]
+fn verify_current_desktop_host(
+    monitor: &wl_wlde_win32::DesktopHostMonitor,
+    identity: &wl_wlde_win32::DesktopHostIdentity,
+) -> Result<(), String> {
+    if monitor
+        .wait_for_exit(Duration::ZERO)
+        .map_err(|error| format!("could not verify the Explorer process handle: {error}"))?
+    {
+        return Err("the Explorer desktop process exited during taskbar discovery".to_owned());
+    }
+
+    if !is_same_desktop_host(identity)
+        .map_err(|error| format!("the Explorer desktop host could not be revalidated: {error}"))?
+    {
+        return Err(
+            "the Explorer desktop host generation changed during taskbar discovery".to_owned(),
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn poll_native_window_events(
+    pump: &mut Option<NativeEventPump>,
+    wake_signal: Option<&DesktopInventoryWakeSignal>,
+    target: Option<&wl_traton::WindowsTarget>,
+    event_clock: &Instant,
+    queue: &mut wl_traton::BoundedEventQueue,
+    event_router: &mut EventRouter,
+    diagnostic_receiver: &EventMailbox,
+    pending_batches: &mut u64,
+    pending_full_mailboxes: &mut u64,
+    pending_disconnected_subscribers: &mut u64,
+    last_report: &mut Instant,
+) {
+    if let (Some(pump), Some(target)) = (pump.as_ref(), target) {
+        let pending = pump.take_pending_events();
+        for category in WinEventCategory::ALL {
+            if pending & category.bit() == 0 {
+                continue;
+            }
+            let kind = category.event_kind();
+            let event = wl_traton::TratonEvent {
+                kind,
+                target_selector: target.release_selector().to_owned(),
+                provider_id: "traton.winevent.desktop".to_owned(),
+                monotonic_timestamp_ns: event_clock.elapsed().as_nanos().min(u128::from(u64::MAX))
+                    as u64,
+                generation: 1,
+                object: None,
+                payload: wl_traton::TratonEventPayload::None,
+            };
+            match queue.push(event) {
+                Ok(wl_traton::EventQueuePushResult::Queued) => {
+                    if let Some(queued) = queue.pop() {
+                        match event_router.publish(queued) {
+                            Ok(report) => {
+                                *pending_full_mailboxes = pending_full_mailboxes
+                                    .saturating_add(report.full_mailboxes as u64);
+                                *pending_disconnected_subscribers =
+                                    pending_disconnected_subscribers
+                                        .saturating_add(report.disconnected_subscribers as u64);
+                            }
+                            Err(error) => report_status(&format!(
+                                "Traton event router rejected an invalid envelope: {error}"
+                            )),
+                        }
+                    }
+                }
+                Ok(result) => report_status(&format!(
+                    "Traton native window event was not queued: {result:?}"
+                )),
+                Err(error) => report_status(&format!(
+                    "Traton native window event validation failed: {error}"
+                )),
+            }
+        }
+    }
+
+    while diagnostic_receiver.try_recv().is_ok() {
+        *pending_batches = pending_batches.saturating_add(1);
+    }
+    // The diagnostics consumer has no state to resynchronize. Feature-owner
+    // mailboxes must inspect this counter and refresh their snapshot on loss.
+    let _ = diagnostic_receiver.take_dropped_events();
+
+    if pump.as_ref().is_some_and(|pump| !pump.is_running()) {
+        let failure_code = pump.as_ref().and_then(NativeEventPump::failure_code);
+        pump.take();
+        report_status(&format!(
+            "Traton native WinEvent pump exited unexpectedly (wait/error={}); attempting restart",
+            failure_code.map_or_else(|| "unknown".to_owned(), |code| format!("{code:#x}"))
+        ));
+        *pump = Some(match NativeEventPump::start(wake_signal.cloned()) {
+            Ok(pump) => {
+                report_status("Traton native WinEvent pump restarted");
+                pump
+            }
+            Err(error) => {
+                report_status(&format!(
+                    "Traton native WinEvent pump restart failed: {error}"
+                ));
+                return;
+            }
+        });
+    }
+
+    if last_report.elapsed() >= Duration::from_secs(30) {
+        if *pending_batches != 0 {
+            report_status(&format!(
+                "Traton native window-event category signals delivered to BGW diagnostics: {}; window identity is not exposed by this observer",
+                *pending_batches
+            ));
+            *pending_batches = 0;
+        }
+        if *pending_full_mailboxes != 0 {
+            report_status(&format!(
+                "Traton event router encountered {} full subscriber mailbox delivery/deliveries",
+                *pending_full_mailboxes
+            ));
+            *pending_full_mailboxes = 0;
+        }
+        if *pending_disconnected_subscribers != 0 {
+            report_status(&format!(
+                "Traton event router removed {} disconnected subscriber(s)",
+                *pending_disconnected_subscribers
+            ));
+            *pending_disconnected_subscribers = 0;
+        }
+        *last_report = Instant::now();
+    }
+}
+
+#[cfg(windows)]
 fn run_windows() -> Result<(), BgwRuntimeError> {
+    let windows_target = match wl_traton::WindowsTarget::detect() {
+        Ok(target) => {
+            let ubr = target
+                .update_build_revision()
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let edition = target.edition().unwrap_or("unknown");
+            report_status(&format!(
+                "Traton target: release={} build={}.{} edition={} process-arch={} native-arch={} session={}",
+                target.release_selector(),
+                target.build_number(),
+                ubr,
+                edition,
+                target.process_architecture(),
+                target.system_architecture(),
+                target.session_id()
+            ));
+            Some(target)
+        }
+        Err(error) => {
+            report_status(&format!(
+                "Traton target discovery unavailable; native integrations remain gated: {error}"
+            ));
+            None
+        }
+    };
+
+    let native_event_wake_signal = if windows_target.is_some() {
+        match DesktopInventoryWakeSignal::new() {
+            Ok(signal) => Some(signal),
+            Err(error) => {
+                report_status(&format!(
+                    "BGW native-event wake signal unavailable; using the regular maintenance wait: {error}"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut event_pump = if windows_target.is_some() {
+        match NativeEventPump::start(native_event_wake_signal.clone()) {
+            Ok(pump) => {
+                report_status(
+                    "Traton native window-event observer started on a dedicated BGW message-pump thread",
+                );
+                Some(pump)
+            }
+            Err(error) => {
+                report_status(&format!(
+                    "Traton native window-event observer unavailable; continuing without native window events: {error}"
+                ));
+                None
+            }
+        }
+    } else {
+        report_status(
+            "Traton native window-event observer skipped because the Windows target could not be verified",
+        );
+        None
+    };
+    let mut traton_events = wl_traton::BoundedEventQueue::standard(1);
+    let mut event_router = EventRouter::new();
+    let diagnostic_filter = EventKindFilter::only(
+        WinEventCategory::ALL
+            .into_iter()
+            .map(|category| category.event_kind()),
+    )
+    .expect("the native WinEvent observer has at least one category");
+    let diagnostic_receiver = event_router
+        .subscribe(
+            "bgw.diagnostics",
+            diagnostic_filter,
+            DEFAULT_EVENT_MAILBOX_CAPACITY,
+        )
+        .expect("the built-in BGW diagnostics subscription is valid");
+    report_status(&format!(
+        "Traton event router initialized with {} bounded subscriber mailbox",
+        event_router.subscriber_count()
+    ));
+    let event_clock = Instant::now();
+    let mut native_window_event_batches = 0_u64;
+    let mut native_event_full_mailboxes = 0_u64;
+    let mut native_event_disconnected_subscribers = 0_u64;
+    let mut last_native_event_report = Instant::now();
+
     let mut waiting_for_shell_logged = false;
     let desktop_state_store = match DesktopStateStore::for_current_user() {
         Ok(store) => Some(store),
@@ -140,6 +371,15 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
     let mut host_generation = 0u64;
 
     loop {
+        poll_native_window_events(
+            &mut event_pump,
+            native_event_wake_signal.as_ref(),
+            windows_target.as_ref(),
+            &event_clock,
+            &mut traton_events,
+            &mut native_window_event_batches,
+            &mut last_native_event_report,
+        );
         let monitor = match monitor_desktop_host() {
             Ok(monitor) => monitor,
             Err(error) => {
@@ -149,7 +389,26 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                     ));
                     waiting_for_shell_logged = true;
                 }
-                thread::sleep(SHELL_UNAVAILABLE_RETRY_INTERVAL);
+                match native_event_wake_signal.as_ref() {
+                    Some(signal) => {
+                        if let Err(error) = signal.wait_timeout(SHELL_UNAVAILABLE_RETRY_INTERVAL) {
+                            report_status(&format!(
+                                "BGW native-event wake wait failed; falling back to sleep: {error}"
+                            ));
+                            thread::sleep(SHELL_UNAVAILABLE_RETRY_INTERVAL);
+                        }
+                    }
+                    None => thread::sleep(SHELL_UNAVAILABLE_RETRY_INTERVAL),
+                }
+                poll_native_window_events(
+                    &mut event_pump,
+                    native_event_wake_signal.as_ref(),
+                    windows_target.as_ref(),
+                    &event_clock,
+                    &mut traton_events,
+                    &mut native_window_event_batches,
+                    &mut last_native_event_report,
+                );
                 continue;
             }
         };
@@ -175,6 +434,79 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             identity.creation_time_100ns(),
             identity.image_path().display()
         ));
+
+        if let Some(target) = windows_target.as_ref() {
+            if target.build_number() == 19_045 {
+                let provider = wl_traton::Win10_22H2TaskbarDiscoveryProvider::new(
+                    target.clone(),
+                    identity.process_id(),
+                );
+                let discovery_result: Result<i64, String> = (|| {
+                    verify_current_desktop_host(&monitor, &identity)?;
+
+                    let mut capabilities = wl_traton::CapabilitySet::new();
+                    capabilities
+                        .set(
+                            wl_traton::TASKBAR_WINDOW_DISCOVERY_CAPABILITY_ID,
+                            wl_traton::CapabilityRecord {
+                                status: provider.probe(target),
+                                provider_id: Some(provider.descriptor().id.clone()),
+                                reason: Some(
+                                    "read-only Shell window discovery; item-level taskbar data is not included"
+                                        .to_owned(),
+                                ),
+                            },
+                        )
+                        .map_err(|error| error.to_string())?;
+                    let path = wl_traton::NamespacePath::parse(
+                        "windows.10-22h2.shell.taskbar.windows.count",
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let registry = wl_traton::ObjectRegistry::standard();
+                    let operation = registry
+                        .validate(
+                            &path,
+                            wl_traton::OperationAction::Read,
+                            None,
+                            target,
+                            &capabilities,
+                            false,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    let catalog = wl_traton::ProviderCatalog::standard();
+                    let candidate_selected = catalog
+                        .candidates(&operation, target, false)
+                        .iter()
+                        .any(|candidate| candidate.id == provider.descriptor().id);
+                    if !candidate_selected {
+                        return Err("no compatible Traton taskbar provider was selected".to_owned());
+                    }
+                    let count = match provider
+                        .read(&operation)
+                        .map_err(|error| error.to_string())?
+                    {
+                        wl_traton::PropertyValue::Integer(count) => count,
+                        _ => {
+                            return Err(
+                                "Traton taskbar provider returned an unexpected value type"
+                                    .to_owned(),
+                            );
+                        }
+                    };
+
+                    verify_current_desktop_host(&monitor, &identity)?;
+                    Ok(count)
+                })();
+                match discovery_result {
+                    Ok(count) => report_status(&format!(
+                        "Traton read-only taskbar snapshot: {count} Explorer-owned window(s)"
+                    )),
+                    Err(error) => report_status(&format!(
+                        "Traton taskbar discovery unavailable; native taskbar remains unchanged: {error}"
+                    )),
+                }
+            }
+        }
 
         // Keep the read-only inventory alive only for this verified Explorer host.
         // The state store retains only opaque IDs; no filesystem path is persisted.
@@ -246,6 +578,19 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
         let mut last_view_probe_refresh = Instant::now();
 
         loop {
+            poll_native_window_events(
+                &mut event_pump,
+                native_event_wake_signal.as_ref(),
+                windows_target.as_ref(),
+                &event_clock,
+                &mut traton_events,
+                &mut event_router,
+                &diagnostic_receiver,
+                &mut native_window_event_batches,
+                &mut native_event_full_mailboxes,
+                &mut native_event_disconnected_subscribers,
+                &mut last_native_event_report,
+            );
             if let Some(pipeline) = desktop_icon_pipeline.as_mut() {
                 let stats = pipeline.poll();
                 if stats.completed != 0 || stats.failed != 0 || stats.stale_discarded != 0 {
@@ -400,11 +745,24 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             } else {
                 DESKTOP_HOST_RECHECK_INTERVAL
             };
-            let watcher_result = inventory_watcher
-                .as_ref()
-                .map(|watcher| watcher.wait_for_change(wait_interval));
+            let watcher_result =
+                inventory_watcher
+                    .as_ref()
+                    .map(|watcher| match native_event_wake_signal.as_ref() {
+                        Some(signal) => watcher.wait_for_change_or_wake(wait_interval, signal),
+                        None => watcher.wait_for_change(wait_interval).map(|changed| {
+                            if changed {
+                                DesktopInventoryWaitResult::DirectoryChanged
+                            } else {
+                                DesktopInventoryWaitResult::TimedOut
+                            }
+                        }),
+                    });
             let inventory_changed = match watcher_result {
-                Some(Ok(changed)) => changed,
+                Some(Ok(DesktopInventoryWaitResult::DirectoryChanged)) => true,
+                Some(Ok(
+                    DesktopInventoryWaitResult::NativeEvent | DesktopInventoryWaitResult::TimedOut,
+                )) => false,
                 Some(Err(error)) => {
                     report_status(&format!(
                         "Desktop change notification failed; falling back to periodic inventory refresh: {error}"
@@ -413,8 +771,26 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                     false
                 }
                 None => {
-                    thread::sleep(wait_interval);
-                    if last_fallback_inventory_refresh.elapsed() >= DESKTOP_HOST_RECHECK_INTERVAL {
+                    let native_event_woken = match native_event_wake_signal.as_ref() {
+                        Some(signal) => match signal.wait_timeout(wait_interval) {
+                            Ok(woken) => woken,
+                            Err(error) => {
+                                report_status(&format!(
+                                    "BGW native-event wake wait failed; falling back to sleep: {error}"
+                                ));
+                                thread::sleep(wait_interval);
+                                false
+                            }
+                        },
+                        None => {
+                            thread::sleep(wait_interval);
+                            false
+                        }
+                    };
+                    if !native_event_woken
+                        && last_fallback_inventory_refresh.elapsed()
+                            >= DESKTOP_HOST_RECHECK_INTERVAL
+                    {
                         last_fallback_inventory_refresh = Instant::now();
                         true
                     } else {
@@ -422,6 +798,20 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                     }
                 }
             };
+
+            poll_native_window_events(
+                &mut event_pump,
+                native_event_wake_signal.as_ref(),
+                windows_target.as_ref(),
+                &event_clock,
+                &mut traton_events,
+                &mut event_router,
+                &diagnostic_receiver,
+                &mut native_window_event_batches,
+                &mut native_event_full_mailboxes,
+                &mut native_event_disconnected_subscribers,
+                &mut last_native_event_report,
+            );
 
             match monitor.wait_for_exit(Duration::ZERO) {
                 Ok(true) => {

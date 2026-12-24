@@ -530,16 +530,16 @@ mod desktop_namespace_platform {
             if fetched == 0 {
                 break;
             }
+            let pidl = NonNull::new(raw_pidl).map(OwnedPidl);
             enumerated_items += 1;
             if enumerated_items > MAX_DESKTOP_NAMESPACE_ITEMS {
                 return Err(DesktopNamespaceError::TooManyItems);
             }
 
-            let Some(raw_pidl) = NonNull::new(raw_pidl) else {
+            let Some(pidl) = pidl else {
                 skipped_items = skipped_items.saturating_add(1);
                 continue;
             };
-            let pidl = OwnedPidl(raw_pidl);
             let Some(pidl_bytes) = (unsafe { copy_child_pidl(pidl.0.as_ptr()) })? else {
                 skipped_items = skipped_items.saturating_add(1);
                 continue;

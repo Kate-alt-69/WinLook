@@ -1,6 +1,6 @@
 # WinLook Workspace Memory
 
-> Durable project context for Research Companion sessions and other coding agents. Last verified: 2026-11-17. Current user instructions and repository source take precedence.
+> Durable project context for Research Companion sessions and other coding agents. Last verified: 2026-11-25. Current user instructions and repository source take precedence.
 
 ## Project identity
 WinLook is a Windows customization platform bringing deep desktop and appearance customization to Windows 95 and later. It draws inspiration from Linux desktop/window-manager communities but is its own Windows product, not a Hyprland port or Linux config importer. Repository: Kate-alt-69/WinLook. Living plan: [Plan.md](Plan.md). Final-Plan.md has not been created.
@@ -13,7 +13,7 @@ WinLook is a Windows customization platform bringing deep desktop and appearance
 - Explorer.exe must never be patched/replaced on disk. Deep Explorer customization is accepted scope: documented Shell extensions plus a separate opt-in, per-build presentation adapter for UI surfaces without public APIs. This is not general WLWM injection; Windows retains native Shell/filesystem operations. DWM and authentication/security-critical processes are excluded.
 - WLWM Settings are in WinLook Manager and can be included in WLT; no standalone WLWM config language required.
 - wl_animate is the reusable Rust animation crate/API for modern WinLook and third-party integrations. wl_Lanimate is its C counterpart. The current implementation baseline for both libraries is Windows 10; C89 is a source-language constraint, not evidence of pre-Windows-10 runtime support. The intended vector/SVG and alpha contract is specified in [vector-animation.md](architecture/vector-animation.md); it is not yet a complete public API.
-- `wl_translation` is the planned modern Rust Windows platform-translation layer. It owns versioned Windows Shell/Explorer/Taskbar/Win32/DWM object resolution, native event normalization, capability-selected providers, Quirks and reversible operation contracts; it is not human-language translation. See [wl-translation.md](architecture/wl-translation.md). The crate and parser are not implemented by this planning update.
+- `wl_traton` (Traton) is implemented as the modern Rust Windows platform-translation layer. It owns versioned Windows Shell/Explorer/Taskbar/Win32/DWM object resolution, target/capability records, provider contracts, bounded normalized events and the pure WinEvent range/category classifier; it is not human-language translation. Its first native adapter is a read-only Windows 10 22H2/build-19045 taskbar-window snapshot, restricted to the exact `10-22h2` selector and the Explorer process generation verified by BGW. BGW owns the dedicated out-of-context WinEvent pump lifecycle, including thread, message loop, wake signal and same-thread unhook, and routes normalized envelopes through bounded per-subscriber mailboxes. Traton classifies event IDs into category bits without retaining HWND/PID. The OBJID_WINDOW / CHILDID_SELF filter identifies a window object, not necessarily a root/top-level HWND. The router currently has only BGW diagnostics registered; actual WLDE scene and `wl_animate` trigger consumers, per-window identity and Shell ChangeNotify remain open. It does not enumerate taskbar items or mutate Explorer. See [architecture/traton.md](architecture/traton.md) and [rust/library/wl_traton/README.md](../rust/library/wl_traton/README.md).
 - WLDE taskbar presentation distinguishes pinned shortcuts from running-window buttons, system controls and notification-area icons. A WLDE-owned taskbar can support independently positioned/offset surfaces; arbitrary free positioning of the stock Explorer taskbar is not promised by a documented Windows API. The Start affordance uses the Windows logo, not WinLook branding.
 - Versioned names such as `windows.10.22h2.shell.taskbar` and readiness/event paths are intended to be callable from code and a future declarative XML parser. XML compiles to a typed, allow-listed operation plan; it must never execute raw native calls, scripts or dynamic code.
 - CPUv/GPUv are planned as shared WinLook-owned resource governors: Rust wl_cpuv/wl_gpuv and C wl_Lcpuv/wl_Lgpuv. They coordinate only WinLook-managed CPU tasks and GPU allocations/submissions; Windows/driver remains authoritative for process scheduling and GPU memory. See [resource-governors.md](architecture/resource-governors.md).
@@ -46,6 +46,9 @@ WinLook is a Windows customization platform bringing deep desktop and appearance
 - Exact legacy compiler/linker/runtime and SDK combinations.
 - Shared settings schema/versioning.
 - wl_animate public API and wl_Lanimate C ABI.
+- Remaining `wl_traton` work: canonical aliases and broader object catalogue; low-latency event wake/feature-owner routing and object-specific subscriptions; Shell item-level providers; XML grammar/compiler; Quirks trust/update model; and exact build/UBR compatibility evidence.
+- Stock Explorer taskbar operations that can be safely controlled versus properties that require a WLDE-owned surface.
+- Exact semantics and parser grammar for the proposed `windows.<version/name>.shell.isready(true[])` callable, distinct from Shell readiness events.
 - Injection target policy, compatibility scoring and cache invalidation.
 - Per-OS workspace strategy.
 - Desktop icon suppression/recovery adapter per OS.
@@ -602,7 +605,6 @@ notification before waiting again.
   `DesktopRestoreLedger::begin()`. The ledger no longer exposes a seven-argument
   begin call; public exports and copyable README examples were updated.
 
- 
 ## WLDE read-only Explorer desktop-view milestones — 2026-11-16
 
 **Chat Name:** GPT-6 — WinLook WLDE Bridge  
@@ -830,4 +832,41 @@ Dependency Review was skipped by the configured workflow prerequisite path. No l
 ### Upstream command-contract refresh
 
 The current official Lively command reference confirms the selected executable/command-utility model and the typed command families used here; the current Rainmeter bangs reference confirms that command-line bang invocations require explicit config arguments and documents the integer X/Y/config `!Move` form. Source ledger entries WLDE-066, WLDE-069, WLDE-075 and WLDE-076 track these boundaries.
+
+## WLDE Plan B — WinLook-owned ExplorerBrowser host — 2026-11-19
+
+- Replaced the live-Explorer IShellWindows::FindWindowSW(SWC_DESKTOP) acquisition route as the primary WLDE view-host direction with a documented IExplorerBrowser control embedded in a WinLook-owned native parent HWND.
+- Added rust/library/wl_wlde_win32/src/desktop_browser.rs: same-process/same-thread parent HWND validation; STA COM lifetime; ExplorerBrowser initialization and Desktop-root navigation; owned IFolderView acquisition; a 4,096-item-bounded read-only enumeration; transient per-snapshot ordinals; GetItemPosition points; count/enumerator stability checks; and view-generation changes when canonical IUnknown identity or child view HWND changes.
+- The adapter returns no PIDLs, COM pointers, HWNDs, source paths or stable item IDs. GetItemPosition coordinates are in the folder view's coordinate space, not virtual-screen/monitor coordinates. Enumeration ordinals are transient and must never be persisted.
+- The current adapter consumes a parent HWND supplied by its caller; creating/hosting that HWND in BGW and integrating its message pump remain outstanding. The adapter does not hide the stock desktop, replace native icons, create Group tiles, or mutate Shell state.
+- M1 advances only for the owned view's bounded count/enumeration/position snapshot. Stable Shell item identity, selection, ordering semantics and interactive behavior still need validation. M2 advances only for per-snapshot view reacquisition and identity/HWND generation tracking; event-driven invalidation and bounded recovery from a blocked STA call remain outstanding.
+- M3 remains partial: the portable journal codec exists, but the durable BGW writer, security descriptor/ACL validation, locking, append/FlushFileBuffers boundaries and startup recovery are not implemented. M4 adapter ownership proof and M6 fault-injection tests remain required before native Shell changes.
+- Microsoft API sources WLDE-040–044 are recorded in plan/references/SOURCES.md. Hosted CI and an interactive Windows ExplorerBrowser smoke test are pending for this implementation checkpoint.
+
+
+## Traton implementation checkpoint — 2026-11-19
+
+- Implemented the `wl_traton` Rust crate with canonical namespace parsing, read-only Windows target/build/UBR/edition/architecture/session detection, typed object/member registry, capability states, provider catalogue/contracts, and bounded normalized-event queue.
+- Added the read-only Windows 10 22H2/build-19045 taskbar-window snapshot. It discovers `Shell_TrayWnd` and `Shell_SecondaryTrayWnd`, checks each window owner PID against BGW's verified Explorer host, and returns only role, bounds and `WS_VISIBLE` state. HWNDs remain inside the Win32 adapter. The provider requires exact release selector `10-22h2`; it is partial coverage and is not an item-level taskbar API.
+- BGW resolves `windows.10-22h2.shell.taskbar.windows.count` through the typed registry/provider catalogue. It revalidates the Explorer process handle and host generation immediately before and after the snapshot. On failure, it logs an unavailable status and leaves the native taskbar unchanged.
+- Historical initial observer checkpoint: BGW first installed a foreground-only out-of-context WinEvent pump. That prototype was expanded by the later four-range observer and dedicated wake integration documented below; it is retained here only as implementation history.
+- The taskbar-snapshot implementation commit `e1d9e6564980e8bd73d032c566d51903f2569a0c` passed shared Rust/C library verification and Clippy; BGW worker build; Windows 10 and Windows 11 application builds; full build-order workflow; repeated build stress (three native build/package passes per Windows target and two Rust/C sanitizer passes); and security analysis. Those checks cover exact `10-22h2` release-selector gating, snapshot-shape tests and pre/post Explorer-generation validation; they are CI/build checks, not an interactive Explorer runtime smoke test.
+- The WinEvent observer expansion is implemented on `main`. BGW owns the dedicated pump thread, message loop, wake signal and same-thread `UnhookWinEvent`; Traton owns the exact four hook ranges and the pure classifier. Its object-level filter requires a non-null HWND plus `OBJID_WINDOW` / `CHILDID_SELF`, which identifies the window object itself but does not prove root/top-level HWND identity. Explicitly resized child windows can also generate `EVENT_OBJECT_LOCATIONCHANGE`. Callbacks remain atomic-only and publish no HWND/PID.
+- The classifier refactor and rustfmt follow-ups are on `main` through `3fdf0a1a8b481198df53f869f5dd7700d148fef2`. The earlier formatting-only CI failure has been addressed; re-check the latest main-head verification before recording success. Hosted checks do not replace an interactive WinEvent delivery/shutdown smoke test on a real Windows desktop.
+- Remaining: actual WLDE scene-invalidation and `wl_animate` trigger subscribers; per-window identity/snapshots; Shell ChangeNotify registration/normalization; pinned/running/system/notification-area item discovery; AppBar provider for the WinLook-owned surface; Quirks execution; XML compiler; and runtime testing across serviced Windows 10 22H2 UBRs.
+- WLDE Plan B's WinLook-owned ExplorerBrowser adapter remains a separate owned-view path. It does not replace or authorize mutation of the stock Explorer taskbar or desktop.
+
+## BGW native WinEvent / Traton classifier — 2026-11-24
+
+- BGW owns one dedicated out-of-context WinEvent message-pump thread, separate from WLDE's ExplorerBrowser COM/STA thread. The pump owns hook registration, message dispatch, shared wake signaling and same-thread unhook on shutdown.
+- Traton owns the exact selected hook ranges and the pure native event classifier. It maps foreground activation, window-object create/destroy/show, geometry change, minimize and restore to stable category bits and platform-neutral event kinds.
+- The callback requires a non-null HWND. Foreground and object-level events additionally require OBJID_WINDOW / CHILDID_SELF; this identifies the window object itself, not necessarily a root/top-level HWND. Explicitly resized child windows can also generate EVENT_OBJECT_LOCATIONCHANGE. The callback performs atomic coalescing only and exports no HWND/PID, titles, paths or stable window identity.
+- Geometry events deliberately do not distinguish movement from resize. Window-hide notifications are not subscribed. BGW routes normalized envelopes through bounded subscriber mailboxes; only `bgw.diagnostics` is registered. WLDE / `wl_animate` feature consumers and per-window snapshots remain open.
+- Hosted checks must be read against the latest main SHA. A real Windows desktop delivery/shutdown smoke test remains outstanding.
+## BGW bounded feature-event routing — 2026-11-25
+
+- Added `rust/library/wl_bgw_runtime/src/event_router.rs`. BGW owns fan-out after Traton normalization; Traton remains independent of WLDE and animation feature policy.
+- Subscriptions select explicit `TratonEventKind` values and receive separate bounded synchronous mailboxes. Publication uses non-blocking `try_send`; one full mailbox does not stall another subscriber. Each `EventMailbox` exposes `take_dropped_events()` so its owner can detect lost invalidations and refresh a snapshot. Disconnected consumers are pruned on their next matching event.
+- The router invokes no callbacks. Receivers can be moved to their feature owner's selected thread/executor. The current `bgw.diagnostics` subscriber verifies the delivery path; WLDE scene-invalidation and `wl_animate` trigger consumers are not registered yet.
+- Mailbox overflow is reported and means that consumer has missed an invalidation; it must refresh from an authoritative snapshot rather than assume event replay. Per-window identity and metadata are still absent from the native observer.
 

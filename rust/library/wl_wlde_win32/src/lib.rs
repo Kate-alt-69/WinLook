@@ -10,14 +10,19 @@ use std::time::Duration;
 
 use wl_wlde::{MonitorTopology, TopologyError};
 
+mod desktop_browser;
 mod desktop_inventory;
 mod desktop_namespace;
 mod desktop_shell_icon;
 mod desktop_view;
+pub use desktop_browser::{
+    DesktopBrowserBounds, DesktopBrowserError, DesktopBrowserItemPosition, DesktopBrowserPoint,
+    DesktopBrowserSnapshot, DesktopBrowserWindow, OwnedDesktopBrowser, MAX_DESKTOP_BROWSER_ITEMS,
+};
 pub use desktop_inventory::{
     enumerate_desktop_items, watch_desktop_folders, DesktopFolder, DesktopInventoryError,
-    DesktopInventoryItem, DesktopInventoryWatcher, DesktopItemIdentityStability,
-    MAX_DESKTOP_INVENTORY_ITEMS,
+    DesktopInventoryItem, DesktopInventoryWaitResult, DesktopInventoryWakeSignal,
+    DesktopInventoryWatcher, DesktopItemIdentityStability, MAX_DESKTOP_INVENTORY_ITEMS,
 };
 pub use desktop_namespace::{
     enumerate_desktop_namespace_items, DesktopNamespaceError, DesktopNamespaceItem,

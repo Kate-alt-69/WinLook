@@ -1,14 +1,14 @@
-# wl_translation — Native Windows Translation, Shell Integration and Quirks
+# Traton (`wl_traton`) — Native Windows Translation, Shell Integration and Quirks
 
-> **Status:** Architecture specification and implementation backlog. This document records the intended design; it does not claim that the library, parser, Shell adapters or runtime integrations exist yet.
+> **Status:** The Rust crate implements canonical paths, read-only Windows target discovery, typed object/member validation, capability/provider contracts, bounded normalized-event queues and the pure WinEvent classifier. BGW owns a dedicated out-of-context WinEvent message-pump thread for foreground activation, window-object create/destroy/show, geometry-change and minimize/restore events. Atomic category flags become handle-free Traton events; the callback retains no HWND/PID and does not claim root/top-level identity. A read-only Windows 10 22H2/build 19045 taskbar-window snapshot is also integrated. Per-window metadata, feature-owner routing, Shell ChangeNotify subscriptions, taskbar item enumeration/mutation, Quirks execution and the XML compiler remain unimplemented.
 >
-> **Library name:** \`wl_translation\` (Rust, modern Windows implementation).
+> **Library name:** `wl_traton` (public name: **Traton**; modern Rust implementation).
 >
 > **Initial native target:** Windows 10, with Windows 10 version/build detection and capability checks. The first fixed compatibility reference is Windows 10 version 22H2, OS build 19045.
 
 ## 1. Purpose
 
-\`wl_translation\` is WinLook's native Windows translation layer. It translates stable, version-aware WinLook intents and object references into the native Windows operations that are actually available on the current machine. It also observes native Windows/Shell state and publishes normalized events so WinLook subsystems can react to real desktop activity.
+`wl_traton` is WinLook's native Windows translation layer. It translates stable, version-aware WinLook intents and object references into the native Windows operations that are actually available on the current machine. It also observes native Windows/Shell state and publishes normalized events so WinLook subsystems can react to real desktop activity.
 
 "Translation" here means **platform/API translation**, not human-language localization.
 
@@ -24,19 +24,19 @@ The goal is broad extensibility across Windows—not a promise that every visual
 
 ## 2. Relationship to the other libraries
 
-- **\`wl_translation\`** discovers Windows targets and capabilities, exposes versioned Shell/window objects, normalizes platform events, translates intents, applies supported native changes and manages reversible state.
-- **\`wl_animate\`** remains the portable motion engine. It owns keyframes, property tracks, timelines, sequences, parallel/staggered playback, event/interaction triggers, cancellation and playback state. It must not contain Win32, DWM or Explorer-specific code.
-- **WLDE** owns the desktop experience and its own rendered surfaces, taskbar-like surfaces, widgets, desktop transitions and presentation policy. It consumes the Windows objects/events supplied by \`wl_translation\` and uses \`wl_animate\` to calculate motion.
+- **`wl_traton`** discovers Windows targets and capabilities, exposes versioned Shell/window objects, normalizes platform events, translates intents, applies supported native changes and manages reversible state.
+- **`wl_animate`** remains the portable motion engine. It owns keyframes, property tracks, timelines, sequences, parallel/staggered playback, event/interaction triggers, cancellation and playback state. It must not contain Win32, DWM or Explorer-specific code.
+- **WLDE** owns the desktop experience and its own rendered surfaces, taskbar-like surfaces, widgets, desktop transitions and presentation policy. It consumes the Windows objects/events supplied by `wl_traton` and uses `wl_animate` to calculate motion.
 - **BGW** owns long-running subsystem lifecycle, event coordination, adapter health, persistence and recovery. Native callbacks must not become a second general-purpose application runtime.
-- **WLWM** remains responsible for its own window-management policy and any separately approved target-specific application integration. \`wl_translation\` can expose supported window objects and capabilities without taking over WLWM's ownership.
+- **WLWM** remains responsible for its own window-management policy and any separately approved target-specific application integration. `wl_traton` can expose supported window objects and capabilities without taking over WLWM's ownership.
 
 The intended event/data flow is:
 
-\`\`\`text
+```text
 Windows USER / Shell / Explorer / DWM
                  |
                  v
-       wl_translation adapters
+       wl_traton adapters
                  |
        typed objects, capabilities,
          snapshots and events
@@ -51,9 +51,9 @@ Windows USER / Shell / Explorer / DWM
        sampled property values
                  v
        WLDE / native presenter
-\`\`\`
+```
 
-The libraries should remain independently reusable. A third-party app may use \`wl_animate\` without \`wl_translation\`; a diagnostic or appearance tool may use \`wl_translation\` without starting an animation.
+The libraries should remain independently reusable. A third-party app may use `wl_animate` without `wl_traton`; a diagnostic or appearance tool may use `wl_traton` without starting an animation.
 
 ## 3. Windows target identity and versioned namespaces
 
@@ -70,35 +70,58 @@ A runtime target identity must contain enough information to avoid treating all 
 - Relevant Shell host identity/restart generation.
 - Detected API, renderer and policy capabilities.
 
-The first fixed reference target is Windows 10 22H2, build 19045. The actual UBR must still be read at runtime and included in diagnostics/compatibility matching. A target alias such as \`windows.10\` is a query that resolves to the installed release; it is not permission to run an adapter whose tested build range does not match.
+The first fixed reference target is Windows 10 22H2, build 19045. The actual UBR must still be read at runtime and included in diagnostics/compatibility matching. A target alias such as `windows.10` is a query that resolves to the installed release; it is not permission to run an adapter whose tested build range does not match.
 
-### 3.2 Namespace shape
+### 3.2 Namespace and callable path shape
 
-Use a stable, dotted namespace:
+Use the canonical Traton path form:
 
-\`\`\`text
-windows.<release-or-target>.<subsystem>.<object>[.<property-or-event>]
-\`\`\`
+```text
+windows.<release>.<subsystem>.<object>[.<sub-property>...][(<typed-argument>)]
+```
 
-Candidate canonical paths:
+The user's taskbar form is therefore the general rule: the dotted suffix selects
+a property or callable under an object, and the optional parenthesized
+argument identifies the particular item/object to which that member applies.
 
-\`\`\`text
-windows.10.22h2.shell
-windows.10.22h2.shell.explorer.desktop
-windows.10.22h2.shell.taskbar
-windows.10.22h2.shell.taskbar.start-button
-windows.10.22h2.shell.taskbar.pinned-shortcuts
-windows.10.22h2.shell.taskbar.running-window-buttons
-windows.10.22h2.shell.taskbar.notification-area
-windows.10.22h2.shell.start-menu
-windows.10.22h2.win32.window
-windows.10.22h2.dwm.window
-windows.10.22h2.display.monitor
-\`\`\`
+Examples:
 
-A resolved object instance is scoped to the current session and adapter generation. Runtime handles such as HWNDs, PIDs, COM pointers and Shell item pointers are private implementation details; they must not be persisted in XML/WLT profiles or treated as stable object IDs.
+```text
+windows.10-22h2.shell.taskbar
+windows.10-22h2.shell.taskbar.surface.anchor
+windows.10-22h2.shell.taskbar.items.visibility(pinned-shortcut:item-42)
+windows.10-22h2.shell.taskbar.items.icon(running-window:window-group-9)
+windows.10-22h2.shell.taskbar.start-button.activation
+windows.10-22h2.display.monitor.topology
+```
 
-A generic release alias may resolve to a canonical release namespace, but a quirk or native operation must also match the actual build/UBR and required capabilities. Unknown builds must not silently inherit the nearest known quirk.
+Interpretation:
+
+- `windows` is the namespace root.
+- `10-22h2` is a release selector. It resolves to a concrete runtime identity;
+  it does not replace checks for the installed build, UBR, edition, architecture,
+  interactive session or Shell-host generation.
+- `shell.taskbar` identifies the subsystem and object.
+- `items.visibility` or `surface.anchor` is the member/sub-property path.
+  It may contain multiple dotted components.
+- The optional argument is a typed opaque reference, for example
+  `pinned-shortcut:<stable-id>` or `running-window:<stable-id>`. It selects
+  the item; it is not the property value.
+- The property value and requested action are supplied separately through a
+  typed Rust request or a validated declarative profile. The path itself is
+  never an expression language or a command string.
+
+The initial parser accepts a lowercase canonical path with a release selector,
+at least a subsystem and object, optional dotted member components and at most
+one bounded opaque argument. It rejects whitespace, empty components, nested
+parentheses and arbitrary argument syntax. Registry resolution—not parsing—
+determines whether a member exists, whether the argument has the correct
+object type, and whether that target is available on the current Windows build.
+
+A release alias such as `windows.10` may be offered as a query that resolves
+the installed release, but it is never permission to run the nearest adapter.
+Unknown builds and UBRs must not silently inherit a different build's quirks.
+
 
 ### 3.3 Typed object registry
 
@@ -148,9 +171,23 @@ Taskbar presentation is a set of independent properties, not one monolithic "tas
 - Per-monitor layout and DPI scaling.
 - Visibility policy and event-driven visibility rules for each item category.
 
-**Full arbitrary placement belongs first to a WLDE-owned taskbar surface.** The Windows AppBar contract is a documented candidate for an independent edge-anchored bar and work-area negotiation. \`SHAppBarMessage\` supports registration, edge selection, querying and setting an appbar rectangle; Windows can adjust the requested rectangle to avoid the native taskbar and other appbars. It is not a documented promise that WinLook can freely move the stock Explorer taskbar to any arbitrary coordinate. A free-positioned WLDE surface is therefore a separate presentation path, not a claim about the native taskbar.
+**Full arbitrary placement belongs first to a WLDE-owned taskbar surface.** The Windows AppBar contract is a documented candidate for an independent edge-anchored bar and work-area negotiation. `SHAppBarMessage` supports registration, edge selection, querying and setting an appbar rectangle; Windows can adjust the requested rectangle to avoid the native taskbar and other appbars. It is not a documented promise that WinLook can freely move the stock Explorer taskbar to any arbitrary coordinate. A free-positioned WLDE surface is therefore a separate presentation path, not a claim about the native taskbar.
 
 When a WLDE-owned taskbar is active, the policy for the stock Explorer taskbar—coexist, auto-hide, minimize overlap or use a verified build-specific integration—must be explicit. If the requested native operation is unavailable, do not fake success: retain the native taskbar or use the independent WLDE surface with a clear status.
+
+#### Read-only Windows 10 22H2 taskbar window discovery
+
+Traton's first Shell taskbar provider is deliberately limited to Windows 10
+22H2/build 19045. After BGW verifies the current Explorer desktop-host PID and
+session, the provider finds the primary `Shell_TrayWnd` and secondary
+`Shell_SecondaryTrayWnd` windows, rechecks each owner PID, then captures only
+window role, `GetWindowRect` bounds and `IsWindowVisible` state. The snapshot
+contains no raw HWND and does not enumerate taskbar item content. Shell class
+names are implementation details, so this is an explicitly `10-22h2` /
+build-19045, partial-coverage observation adapter—not a universal Windows API
+contract. BGW checks the verified Explorer process handle and host generation
+immediately before and after discovery, and discards the snapshot if the host
+changed during the operation.
 
 ### 4.3 Shortcut icons versus running application buttons
 
@@ -165,7 +202,7 @@ These categories need independent ordering, icon, animation and visibility polic
 
 On Windows 7 and later, the old Quick Launch function is integrated into taskbar buttons; the Windows 10 model should call these **pinned shortcuts**, not pretend that the legacy Quick Launch bar is a distinct native object.
 
-WLDE-owned taskbar surfaces can fully control their own pinned shortcut collection and running-window representation. Manipulating the contents/visibility of the stock Explorer taskbar is only supported where a documented interface or an explicitly verified, reversible build adapter provides that exact operation. Do not infer a universal API from \`ITaskbarList\`, which exposes only its documented taskbar-button operations.
+WLDE-owned taskbar surfaces can fully control their own pinned shortcut collection and running-window representation. Manipulating the contents/visibility of the stock Explorer taskbar is only supported where a documented interface or an explicitly verified, reversible build adapter provides that exact operation. Do not infer a universal API from `ITaskbarList`, which exposes only its documented taskbar-button operations.
 
 ### 4.4 Windows Start button identity
 
@@ -185,7 +222,7 @@ The object catalogue should cover application windows and their supported visual
 
 A high-level request such as "change this window's border" is not a guarantee that Windows permits a third-party process to rewrite every target application's frame. Each provider must declare whether it can safely modify a WinLook-owned HWND, a cooperating application's HWND, or a third-party window through a documented cross-process contract. If the capability is not present, return an explicit unsupported/partial result.
 
-DWM attributes are version-specific. The current Microsoft attribute documentation, for example, lists border/caption color support beginning with Windows 11 build 22000 and system backdrop support beginning with Windows 11 build 22621. These must not be advertised as Windows 10 capabilities. \`DwmExtendFrameIntoClientArea\` is a documented custom-frame technique for an application's own window; it is not a universal third-party application skinning interface.
+DWM attributes are version-specific. The current Microsoft attribute documentation, for example, lists border/caption color support beginning with Windows 11 build 22000 and system backdrop support beginning with Windows 11 build 22621. These must not be advertised as Windows 10 capabilities. `DwmExtendFrameIntoClientArea` is a documented custom-frame technique for an application's own window; it is not a universal third-party application skinning interface.
 
 No operation in this library may replace DWM or assume that DWM exposes arbitrary controls over every application's window. Unsupported third-party custom frames require a target-specific quirk or remain unsupported.
 
@@ -193,7 +230,7 @@ No operation in this library may replace DWM or assume that DWM exposes arbitrar
 
 ### 6.1 Normalized event stream
 
-\`wl_translation\` should convert native observations into stable semantic event envelopes. Candidate event families include:
+`wl_traton` should convert native observations into stable semantic event envelopes. Candidate event families include:
 
 - Shell/Explorer process started, restarted, stopped and health changed.
 - Desktop view and taskbar discovered, created, ready or unavailable.
@@ -208,41 +245,84 @@ An event envelope should contain a stable event name, target namespace, source a
 
 ### 6.2 Readiness is both a query and an event
 
-The proposed callable path is:
+Readiness uses the same namespace grammar as other Traton members. The
+following are illustrative typed selectors:
 
-\`\`\`text
-windows.<version-or-name>.shell.isready(true[])
-\`\`\`
+```text
+windows.10-22h2.shell.readiness.status()
+windows.10-22h2.shell.events.ready
+```
 
-Keep this as the user's initial syntax proposal, but do not freeze its parser grammar until the callable's argument/result types are defined. The implementation must distinguish two related contracts:
+The first is a query returning a typed readiness snapshot; the second is a
+semantic event emitted when the defined readiness policy transitions to ready.
+The query and event are separate contracts.
 
-- A **readiness query** that returns a typed boolean/status for the requested Shell target.
-- A **readiness event** that is emitted when the target transitions into a ready state.
+A process existing is not the same as the desktop being ready. At minimum,
+readiness distinguishes Explorer process discovery, desktop host/view
+availability and taskbar availability. A combined `shell.events.ready`
+event fires only when the readiness policy for the requested object set is
+satisfied. Its bounded payload identifies which components were verified and
+which remain degraded.
 
-A process existing is not the same as the desktop being ready. At minimum, readiness should distinguish Explorer process discovery, desktop host/view availability and taskbar availability. A combined \`shell.ready\` event should only fire when the readiness policy for the requested object set is satisfied. The event payload should include which components were verified and which remain degraded.
+The old illustrative `shell.isready(true[])` notation is superseded by the
+canonical path-plus-typed-argument grammar. Boolean configuration values are
+not encoded as ad-hoc path arguments.
+
 
 ### 6.3 Native event sources and callback discipline
 
 Candidate documented sources include:
 
-- \`SetWinEventHook\` for selected USER/accessibility window events.
-- \`SHChangeNotifyRegister\` for relevant Shell/filesystem change notifications.
+- `SetWinEventHook` for selected USER/accessibility window events.
+- `SHChangeNotifyRegister` for relevant Shell/filesystem change notifications.
 - Window messages and Shell/COM callbacks for the exact objects that own them.
 - AppBar notifications for position/state changes affecting a registered WLDE AppBar.
 
-The host thread requirements, message-loop ownership, callback reentrancy, event coalescing and event loss/backpressure must be handled explicitly. Native callbacks should copy the minimum data needed, enqueue a bounded normalized event and return. They must not render, decode media, parse XML, perform network/file-heavy work, block on BGW or run animation timelines inside Explorer.
+The host thread requirements, message-loop ownership, callback reentrancy, event coalescing and event loss/backpressure must be handled explicitly. BGW owns the hook lifecycle on a dedicated BGW message-pump thread: it registers four out-of-context ranges, dispatches messages and removes every hook on the installing thread. Traton owns the exact range catalogue and pure event-ID/object-shape classifier. The selected categories are foreground activation, minimize/restore, window-object create/destroy/show and window-object location/size changes. Subscriptions cover the current interactive desktop and exclude BGW's own process.
 
-Use narrowly selected event ranges and process/thread filters. Do not install a global in-context hook by default. Any in-process Explorer adapter must follow the separate build-specific Explorer integration and recovery rules.
+The callback requires a non-null HWND, asks Traton to classify the event, then performs atomic bitmask updates only. For foreground and object-level events, the classifier requires OBJID_WINDOW and CHILDID_SELF. This describes the window object itself; it does not prove that the HWND is root/top-level. Explicitly resized child windows can also generate EVENT_OBJECT_LOCATIONCHANGE. Minimize/restore events are classified by system event ID and non-null HWND. The callback does not retain/expose HWND or PID, query window metadata, call COM, perform I/O or block.
 
-### 6.4 wl_animate trigger contract
+The pump signals a shared auto-reset event after callback dispatch. BGW waits on that event alongside its User/Public Desktop change-notification handles, so supported events wake the host loop without a fixed polling interval. BGW normalizes pending categories into handle-free Traton events. Geometry-change notifications intentionally do not distinguish move from resize; hide events are not subscribed. Stable window identity, per-window snapshots and Shell change notifications remain future work. Native callbacks must never render, decode media, parse XML, perform network/file-heavy work, block on BGW or run animation timelines inside Explorer.
 
-The generic trigger model belongs in \`wl_animate\`; Windows event production belongs in \`wl_translation\`. The adapter publishes normalized events, while BGW/WLDE forwards matching event envelopes to the animation controller.
+Use narrowly selected event ranges and process/thread filters when the intended producer is known. The current observer uses process/thread IDs of zero to receive selected events across the current interactive desktop, with `WINEVENT_SKIPOWNPROCESS` and `WINEVENT_OUTOFCONTEXT`. It exports no target identity. Do not install a global in-context hook by default. Any in-process Explorer adapter must follow the separate build-specific Explorer integration and recovery rules.
+
+### 6.4 Feature-owner delivery and bounded mailboxes
+
+Traton owns native event classification and the validated, handle-free event
+envelope. BGW owns delivery after normalization. Its host-loop `EventRouter`
+uses one bounded synchronous mailbox per subscriber; each subscriber declares
+an explicit set of `TratonEventKind` values. Publication uses non-blocking
+`try_send`, never invokes subscriber callbacks and never runs inside the
+WinEvent callback or pump thread. A full mailbox is counted independently and
+does not prevent delivery to other subscribers. Disconnected receivers are
+removed when a matching event is next published.
+
+The receiver can be moved to the owning feature's selected executor/thread.
+Consumers must still validate their own generation and decide whether an
+envelope means refresh, invalidation or an actionable transition. Each
+`EventMailbox` exposes an atomic dropped-event counter through
+`take_dropped_events()`; a non-zero count is a mandatory full-snapshot refresh
+signal after the consumer drains queued messages. The current event contains
+no per-window identity, so it cannot be used to mutate a particular window or
+infer which child changed. Mailbox capacity is bounded and explicit; consumers
+must drain promptly and must not assume event replay after overflow.
+
+The current BGW integration registers only its diagnostics subscriber. WLDE
+and `wl_animate` feature consumers are not yet registered. WLDE should later
+map relevant notifications to scene/visibility invalidations on its own
+execution context. `wl_animate` remains platform-neutral: a host adapter may
+convert semantic Traton notifications into generic timeline triggers, but
+Win32 event IDs and hooks must not enter the animation core.
+
+### 6.5 wl_animate trigger contract
+
+The generic trigger model belongs in `wl_animate`; Windows event production belongs in `wl_traton`. The adapter publishes normalized events, while BGW/WLDE forwards matching event envelopes to the animation controller.
 
 The intended declarative vocabulary includes:
 
-- \`@keyframe\` — define typed property samples and their timing/easing.
-- \`@event\` — bind a timeline or animation to a semantic event path.
-- \`@interact\` — bind to a typed interaction such as hover, click, focus, drag or activation.
+- `@keyframe` — define typed property samples and their timing/easing.
+- `@event` — bind a timeline or animation to a semantic event path.
+- `@interact` — bind to a typed interaction such as hover, click, focus, drag or activation.
 
 The syntax shown here is conceptual; it is not a committed Rust macro grammar. The public API must also support construction through normal Rust types so a parser is not mandatory.
 
@@ -258,45 +338,69 @@ Do not claim a universal Windows event that says "every startup application has 
 
 ## 7. XML profiles and the shared callable registry
 
-The XML configuration path should be a declarative front end to the same typed object/property/event registry used by Rust callers. This lets profiles describe editable Shell and Windows options while code and the future parser resolve the same canonical names.
+The XML configuration path is a declarative front end to the same typed
+object/property/event registry used by Rust callers. It lets profiles describe
+editable Shell and Windows options while code and the parser resolve the same
+canonical Traton names.
 
 An illustrative profile:
 
-\`\`\`xml
+```xml
 <?xml version="1.0" encoding="utf-8"?>
-<wl:translation
-    xmlns:wl="urn:winlook:translation:v1"
+<wl:traton
+    xmlns:wl="urn:winlook:traton:v1"
     schemaVersion="1"
-    target="windows.10.22h2">
+    target="windows.10-22h2">
 
-  <wl:object ref="windows.10.22h2.shell.taskbar">
-    <wl:set property="surface.anchor" value="bottom" />
-    <wl:set property="surface.inward-offset" value="72px" />
-    <wl:set property="pinned-shortcuts.visibility" value="hidden" />
-    <wl:set property="running-window-buttons.visibility" value="visible" />
-  </wl:object>
+  <wl:set
+      path="windows.10-22h2.shell.taskbar.surface.anchor"
+      value="bottom" />
+  <wl:set
+      path="windows.10-22h2.shell.taskbar.items.visibility(pinned-shortcut:item-42)"
+      value="hidden" />
 
-  <wl:bind event="windows.10.22h2.shell.ready">
+  <wl:bind event="windows.10-22h2.shell.events.ready">
     <wl:play timeline="desktop-startup" />
   </wl:bind>
-</wl:translation>
-\`\`\`
+</wl:traton>
+```
 
-This is a schema sketch, not a finalized XSD or a statement that the parser exists. Exact property names, unit rules, namespace aliases and event grammar remain implementation-contract work.
+This is a schema sketch, not a finalized XSD or a statement that the compiler
+exists. Exact property names, unit rules, release aliases and event payload
+schemas remain implementation-contract work.
 
 The parser/compiler must:
 
-- Resolve every \`ref\`, \`property\`, \`event\` and \`timeline\` against registered typed definitions.
-- Reject unknown paths, wrong value types, unsupported units, out-of-range values and incompatible schema versions.
-- Validate the target build and required capabilities before producing an operation plan.
-- Produce a typed AST/translation plan, never directly execute XML nodes as commands.
-- Support comments, stable IDs, versioned schemas and useful source-location diagnostics.
-- Allow the Manager to expose permitted values as editable controls generated from metadata.
-- Preserve user-specified unsupported fields as visible unsupported/degraded settings or reject them according to schema policy; never silently reinterpret them.
+- Resolve every `path`, `event` and `timeline` against registered typed
+  definitions.
+- Validate the argument type separately from the selected member path.
+- Reject unknown paths, wrong value types, unsupported units, out-of-range
+  values and incompatible schema versions.
+- Validate the target build and required capabilities before producing an
+  operation plan.
+- Produce a typed AST/translation plan, never directly execute XML nodes as
+  commands.
+- Support comments, stable IDs, versioned schemas and useful source-location
+  diagnostics.
+- Allow the Manager to expose permitted values as editable controls generated
+  from metadata.
+- Preserve user-specified unsupported fields as visible unsupported/degraded
+  settings or reject them according to schema policy; never silently
+  reinterpret them.
 
-XML is **configuration, not a scripting or privilege-escalation language**. It must not support arbitrary native function names, raw Win32 message sends, arbitrary COM activation, DLL loading, shell command execution, script blocks, dynamic code, raw pointer/handle values or arbitrary code injection. Native actions must be allow-listed typed operations implemented by a trusted provider. Any third-party extension/provider is separately installed, permissioned and trusted; an XML file cannot install or authorize one.
+XML is **configuration, not a scripting or privilege-escalation language**.
+It must not support arbitrary native function names, raw Win32 message sends,
+arbitrary COM activation, DLL loading, Shell command execution, script blocks,
+dynamic code, raw pointer/handle values or arbitrary code injection. Native
+actions are allow-listed typed operations implemented by a trusted provider.
+Any third-party extension/provider is separately installed, permissioned and
+trusted; an XML file cannot install or authorize one.
 
-WLT may package declarative translation profiles under a dedicated translation/configuration directory, subject to WLT path, size, signature/trust and asset validation rules. Profiles must not package native hook code or executable workarounds as if they were configuration.
+WLT may package declarative Traton profiles under a dedicated configuration
+directory, subject to WLT path, size, signature/trust and asset validation
+rules. Profiles must not package native hook code or executable workarounds as
+if they were configuration.
+
 
 ## 8. Translation providers, capability detection and result reporting
 
@@ -365,7 +469,7 @@ Read-only operations may be available without a write transaction. Irreversible 
 
 ## 11. Explorer, DWM and security boundaries
 
-- Never patch, replace, binary-modify or redistribute a modified \`explorer.exe\` on disk.
+- Never patch, replace, binary-modify or redistribute a modified `explorer.exe` on disk.
 - Never replace or disable DWM.
 - Windows keeps filesystem, Shell namespace, file-operation, activation and security authority.
 - Do not modify Winlogon, credential UI, authentication controls or secure desktop.
@@ -394,7 +498,9 @@ See [Windows 10 lifecycle](https://learn.microsoft.com/en-us/lifecycle/announcem
 - No busy polling for Shell readiness; combine event subscriptions with bounded, explicit state reconciliation.
 - Coalesce repeated layout/display/Shell notifications and discard stale events from an old Explorer generation.
 - Use bounded queues and explicit overflow policy; never let a Shell callback block waiting for a consumer.
-- Avoid per-frame Shell queries. Resolve native object state on change and let \`wl_animate\` sample cached properties on the shared frame clock.
+- Avoid per-frame Shell queries. Resolve native object state on change and let `wl_animate` sample cached properties on the shared frame clock.
+- The first BGW WinEvent source observes only `EVENT_SYSTEM_FOREGROUND` on a dedicated thread. The out-of-context callback performs a top-level event-shape check and one atomic store; it never retains/exposes HWND or PID, performs COM or I/O, or blocks. BGW owns the hook's registration and same-thread unregistration.
+- BGW converts the coalesced signal into a handle-free `WindowActivated` event through the bounded Traton queue. The current host loop consumes it only after its existing 2-second/5-second maintenance wait and reports aggregate diagnostics; no WLDE/`wl_animate` subscriber or low-latency wake path exists yet. This is not an interactive animation trigger.
 - Keep native event observation, presentation, animation sampling and rendering costs independently measurable.
 - Pause/resume adapters across session lock/unlock, Explorer restart, monitor changes and resource-pressure states.
 - Respect reduced motion, accessibility, keyboard navigation, UI Automation/accessible names and high-contrast/forced-colour policy.
@@ -402,41 +508,47 @@ See [Windows 10 lifecycle](https://learn.microsoft.com/en-us/lifecycle/announcem
 
 ## 14. Implementation backlog for the next agent
 
-The following work belongs to the implementation agent; this planning pass does not perform it.
+The Traton core now implements namespace parsing, target discovery, typed registry validation, capability records, provider contracts and bounded normalized events. The remaining work below is concrete native provider/event integration, BGW event-pump routing, Quirks execution and declarative profiles; checked items describe implemented contracts, not a claim that stock Explorer taskbar mutations are available.
 
 ### Public contract and core model
 
-- [ ] Create the Rust \`wl_translation\` crate in the approved \`rust/library/\` layout and add it to the workspace.
-- [ ] Define \`WindowsTarget\`, release/build/UBR identity, edition, architecture, session and adapter-generation models.
-- [ ] Define canonical namespace parsing, aliases, typed object paths and lifetime-safe object references.
-- [ ] Define the object/property/event/capability registry and structured operation/result/error types.
-- [ ] Define the provider interface and capability negotiation/fallback rules.
-- [ ] Define a generic normalized event envelope that can be consumed by BGW/WLDE and forwarded to \`wl_animate\` without making \`wl_animate\` depend on Windows.
+- [x] Create the Rust `wl_traton` crate in `rust/library/` and add it to the workspace.
+- [x] Implement the initial canonical path parser for release selectors, subsystem/object/member paths and one optional typed opaque argument; add focused unit tests (execution remains a CI verification item).
+- [x] Define and detect `WindowsTarget` release/build/UBR, product/edition, process/native architecture and interactive session identity on Windows.
+- [x] Resolve parsed object/member paths through the typed registry, including typed item references and value-schema validation.
+- [x] Define capability states, structured operation results, build-scoped member metadata and explicit experimental-consent gates.
+- [x] Define provider descriptors, compatibility selection order and the read/capture/apply/inspect/ownership/verify/restore provider contract.
+- [x] Define normalized event envelopes and a bounded generation-aware queue for BGW/WLDE and `wl_animate`.
+- [x] Define a dedicated BGW-owned native message-pump lifecycle and normalize the first foreground-change signal through the bounded Traton queue.
+- [x] Wake BGW immediately on native foreground changes while preserving the bounded normalized-event handoff.
+- [ ] Route normalized Traton events to WLDE/`wl_animate` feature owners.
 
 ### Windows 10 native adapters
 
-- [ ] Implement read-only OS/build/UBR/edition/architecture/session discovery and capability reporting.
-- [ ] Implement carefully selected WinEvent observation with correct message-loop ownership, unhook lifecycle, callback reentrancy handling and bounded delivery.
+- [x] Implement read-only OS/build/UBR/edition/architecture/session discovery and capability reporting.
+- [x] Implement the first narrowly scoped `EVENT_SYSTEM_FOREGROUND` WinEvent observer on the dedicated BGW pump, with out-of-context delivery, same-thread unhook, reentrancy-safe atomic coalescing and handle-free normalization.
+- [ ] Add object-specific WinEvent subscriptions only after stable, generation-scoped window identity and bounded event routing are available.
 - [ ] Implement relevant Shell change notifications with correct registration, lock/unlock and deregistration.
-- [ ] Implement taskbar/Start/Shell object discovery and document which properties are truly readable/writable.
+- [x] Implement read-only Windows 10 22H2/build 19045 taskbar-window discovery, verifying every window belongs to BGW's current Explorer host; expose only role, bounds and WS_VISIBLE state.
+- [ ] Extend taskbar discovery to item-level pinned shortcuts, running-window buttons, system buttons and notification-area icons only through separately verified providers.
 - [ ] Implement AppBar registration/position/work-area negotiation for a WLDE-owned taskbar surface; preserve coexistence with the native taskbar.
-- [ ] Implement taskbar item-role models for pinned shortcuts, running-window buttons, system buttons and notification-area icons.
+- [x] Implement typed taskbar item-role references for pinned shortcuts, running-window buttons, system buttons and notification-area icons.
 - [ ] Implement supported Win32/DWM window-frame inspection and operations with per-attribute version gating.
 - [ ] Keep third-party app window operations behind per-target capability/consent and explicit rollback contracts.
 
 ### Quirks, XML and transaction support
 
 - [ ] Define the Quirks rule schema, matcher, trust model, test metadata and quarantine mechanism.
-- [ ] Define the XML schema/namespace and the exact callable grammar for versioned object/event paths.
-- [ ] Resolve the proposed \`shell.isready(true[])\` notation into a typed query/event contract with parser tests.
+- [ ] Define the XML schema/namespace and compile validated Traton paths into typed operation plans.
+- [ ] Finalize typed readiness-query and event-payload contracts, with parser/registry tests.
 - [ ] Compile XML into a typed AST and validated operation plan; reject script/native-code escape hatches.
 - [ ] Add source-location diagnostics, schema migration, capability-aware validation and Manager-editable metadata.
 - [ ] Connect write-capable providers to the existing restoration journal and compare-before-restore conflict logic.
 
 ### WLDE, wl_animate and verification
 
-- [ ] Define and test the event handoff from \`wl_translation\` through BGW/WLDE to \`wl_animate\`.
-- [ ] Extend \`wl_animate\` with generic \`@keyframe\`, \`@event\` and \`@interact\` concepts, timelines, sequences, parallel groups, staggering and interruption policies.
+- [ ] Define and test the event handoff from `wl_traton` through BGW/WLDE to `wl_animate`.
+- [ ] Extend `wl_animate` with generic `@keyframe`, `@event` and `@interact` concepts, timelines, sequences, parallel groups, staggering and interruption policies.
 - [ ] Implement the Windows-logo/Start-button and taskbar startup choreography as a WLDE-owned presentation example, not a Winlogon/secure-desktop modification.
 - [ ] Add deterministic tests for parser, event ordering, duplicate/coalesced events, stale generations, transaction rollback, user-change conflicts and unknown builds.
 - [ ] Add Windows 10 22H2/build 19045 test coverage and record exact UBR/edition/architecture for every native result.
@@ -446,7 +558,7 @@ The following work belongs to the implementation agent; this planning pass does 
 
 ## 15. Decisions still open
 
-- Exact canonical release alias spelling and whether UBR ranges are expressed in XML or only in Quirks metadata.
+- Which additional release-selector aliases should be registered beyond the initial `10-22h2` selector, and whether UBR ranges belong in XML or only in Quirks metadata.
 - Whether the Windows 10 initial target means all editions on build 19045 or a narrower tested edition/channel matrix.
 - Whether WLDE's custom taskbar should register as an AppBar by default, offer free-positioned overlay mode, or expose both modes.
 - The default coexistence/auto-hide/recovery policy for the stock Explorer taskbar while a WLDE surface is active.

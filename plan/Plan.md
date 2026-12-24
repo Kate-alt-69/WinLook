@@ -34,7 +34,7 @@ The ambition is to cover Windows 95 and later generations, but feature availabil
 - **WLDM — WinLook Display Manager:** monitor/display discovery, profiles and settings.
 - **WLOSDE — WinLook On-Screen Display Engine:** customizable WinLook notifications, popups and OSD.
 - **wl_animate:** reusable Rust animation crate/API for modern WinLook modules and third-party integrations.
-- **wl_translation:** modern Rust platform-translation layer for versioned Windows Shell/Win32/DWM objects, native event normalization, capability-selected operations and reversible compatibility adapters.
+- **Traton (`wl_traton`):** modern Rust platform-translation layer for versioned Windows Shell/Win32/DWM objects, native event normalization, capability-selected operations and reversible compatibility adapters.
 - **wl_Lanimate:** corresponding legacy C animation library.
 - **WLT — WinLook Template:** portable settings/assets package using the proposed .wl.t archive.
 - **Audio & Media Experience:** global/per-app audio controls plus provider-backed Now Playing; final module name remains open.
@@ -96,17 +96,27 @@ state. Unknown or incompatible builds retain the native desktop presentation
 and mark only the unavailable WLDE features degraded. This automatic fallback
 is a safety mechanism, not an optional product mode.
 
-## Windows Native Translation — approved architectural direction
+### WLDE Plan B — WinLook-owned Shell view hosting
 
-`wl_translation` is the planned modern Rust layer for addressing Windows Shell,
-Explorer desktop, taskbar, Win32 application windows and DWM through typed,
-version-aware object paths. It normalizes native events for BGW/WLDE and exposes
-capability-checked, reversible operations. Its full design, XML contract,
-Quirks model and implementation backlog are in
-[architecture/wl-translation.md](architecture/wl-translation.md).
+The current Plan B acquisition route hosts the documented IExplorerBrowser control inside a native parent HWND owned by WinLook. WLDE requests the control's own IFolderView through IExplorerBrowser::GetCurrentView rather than acquiring Explorer's live desktop view with IShellWindows. This gives WLDE an independently owned Shell view without cross-process subclassing or Explorer injection. The Shell continues to own namespace enumeration, activation, filesystem operations and security.
 
-The namespace follows `windows.<release>.<subsystem>.<object>`, with build/UBR
-and capability checks behind each resolved target. WLDE-owned taskbar surfaces
+The first adapter stage requires a WinLook-created parent HWND on the same STA thread as the COM control. It performs bounded read-only enumeration and returns only transient ordinals plus view-relative item positions. It does not yet create the parent host window, place a surface behind the native desktop, hide Explorer icons, replace the native desktop or enable Groups. GetItemPosition coordinates must not be interpreted as virtual-screen or monitor-relative positions; stable item identity and explicit coordinate conversion remain separate work.
+
+This route supersedes live-Explorer IShellWindows::FindWindowSW / IFolderView acquisition as the primary path for WLDE-owned view presentation. The required Desktop Bridge and BGW recovery responsibilities remain. M3 durable journaling, M4 adapter ownership proof and M6 crash/fault-injection acceptance still gate any native icon suppression or Shell mutation. See architecture/desktop-browser-hosting.md.
+## Traton — approved architectural direction
+
+`wl_traton` is the modern Rust layer for addressing Windows Shell, Explorer
+desktop, taskbar, Win32 application windows and DWM through typed,
+version-aware object paths. Its core now includes read-only Windows target
+detection, object/member validation, capabilities, provider contracts and a
+bounded normalized-event queue. BGW also consumes a read-only Windows 10
+22H2/build 19045 Explorer taskbar-window snapshot, matched to the verified
+desktop-host PID. Item-level Shell enumeration, native event subscriptions and
+write-capable providers remain separately gated. Its full design, XML contract, Quirks model
+and implementation backlog are in
+[architecture/traton.md](architecture/traton.md).
+
+The canonical namespace follows `windows.<release>.<subsystem>.<object>[.<sub-property>...][(<typed-argument>)]`, for example `windows.10-22h2.shell.taskbar.items.visibility(pinned-shortcut:item-42)`. Dotted suffixes select sub-properties; the optional argument identifies a typed item and is not a property value. Runtime build/UBR and capability checks still gate every resolved target. WLDE-owned taskbar surfaces
 may be positioned independently; the stock Explorer taskbar is not promised
 arbitrary free positioning through a documented API. Pinned shortcut icons and
 running-window buttons are separate object categories with independent
@@ -150,7 +160,9 @@ The intended architecture uses Rust for current Windows 10+ builds and a separat
 - [x] Define Windows version detection as a core responsibility.
 - [x] Design a capability-detection system.
 - [x] Design the per-user BGW background runtime and optional privileged Service.
-- [x] Capture the initial `wl_translation` architecture and its relationship to WLDE, BGW and `wl_animate` in [wl-translation.md](architecture/wl-translation.md).
+- [x] Capture the Traton architecture and its relationship to WLDE, BGW and `wl_animate` in [traton.md](architecture/traton.md).
+- [x] Add the `wl_traton` Rust crate with canonical paths, read-only Windows target detection, typed object/member validation, capability/provider contracts and a bounded normalized-event queue.
+- [x] Add build-scoped read-only Windows 10 22H2 taskbar-window discovery with BGW-verified Explorer PID ownership; do not expose HWNDs or mutate Explorer.
 - [ ] Define the shared configuration format and schema.
 - [ ] Implement the versioned Windows object/property/event registry and capability-selected native providers.
 - [ ] Define and implement the declarative XML profile schema/compiler for typed Windows translation paths.
