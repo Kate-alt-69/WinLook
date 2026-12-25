@@ -634,7 +634,7 @@ mod desktop_view_platform {
         shell_windows: &OwnedComPtr,
         expected_host: &DesktopHostIdentity,
         location: DesktopViewLocation,
-    ) -> Result<DesktopViewProbe, DesktopViewError> {
+    ) -> Result<(DesktopViewProbe, OwnedComPtr), DesktopViewError> {
         let dispatch = find_desktop_dispatch(shell_windows, location)?;
         let service_provider = query_interface(
             &dispatch,
@@ -1160,5 +1160,23 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a logged-on interactive Explorer desktop"]
+    fn interactive_desktop_ifolderview_snapshot_reads_bounded_positions() {
+        let host = crate::discover_desktop_host()
+            .expect("an Explorer-owned desktop must be available in this session");
+
+        let snapshot = crate::snapshot_desktop_folder_view(&host)
+            .expect("Desktop view snapshot should succeed in an interactive Explorer session");
+        assert_eq!(snapshot.probe().owner_process_id(), host.process_id());
+        assert!(snapshot.items().len() <= MAX_DESKTOP_VIEW_ITEMS);
+        for (expected_index, item) in snapshot.items().iter().enumerate() {
+            assert_eq!(item.enumeration_index, expected_index);
+        }
+        assert!(crate::is_same_desktop_host(&host)
+            .expect("the Explorer desktop host must remain queryable"));
     }
 }

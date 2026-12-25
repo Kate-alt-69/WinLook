@@ -11,7 +11,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::desktop_sta::StaWakeEvent;
-use wl_wlde_win32::{probe_desktop_folder_view, DesktopHostIdentity, DesktopViewProbe};
+use wl_wlde_win32::{
+    snapshot_desktop_folder_view, DesktopHostIdentity, DesktopViewLocation, DesktopViewSnapshot,
+};
 
 const REQUEST_IDLE_WAIT: Duration = Duration::from_millis(50);
 const RESULT_RETRY_WAIT: Duration = Duration::from_millis(10);
@@ -53,7 +55,7 @@ struct ProbeRequest {
 
 struct ProbeReply {
     generation: u64,
-    result: Result<DesktopViewProbe, String>,
+    result: Result<DesktopViewSnapshot, String>,
 }
 
 fn send_reply(
@@ -75,11 +77,34 @@ fn send_reply(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewSignature {
+    host_generation: u64,
+    owner_process_id: u32,
+    location: DesktopViewLocation,
+    view_mode: Option<u32>,
+    item_count: usize,
+}
+
+impl ViewSignature {
+    fn from_snapshot(host_generation: u64, snapshot: &DesktopViewSnapshot) -> Self {
+        Self {
+            host_generation,
+            owner_process_id: snapshot.probe().owner_process_id(),
+            location: snapshot.probe().location(),
+            view_mode: snapshot.view_mode(),
+            item_count: snapshot.items().len(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum DesktopViewWorkerPoll {
     Ready {
         generation: u64,
-        probe: DesktopViewProbe,
+        view_generation: u64,
+        view_changed: bool,
+        snapshot: DesktopViewSnapshot,
     },
     Failed {
         generation: u64,
@@ -98,6 +123,8 @@ pub struct DesktopViewWorker {
     pending_generation: Option<u64>,
     requested_at: Option<Instant>,
     timeout_reported: bool,
+    view_generation: u64,
+    last_signature: Option<ViewSignature>,
     _thread: JoinHandle<()>,
 }
 
@@ -137,7 +164,7 @@ impl DesktopViewWorker {
                         Err(TryRecvError::Disconnected) => break,
                     };
 
-                    let result = probe_desktop_folder_view(&request.host_identity)
+                    let result = snapshot_desktop_folder_view(&request.host_identity)
                         .map_err(|error| error.to_string());
                     if !send_reply(
                         &result_tx,
@@ -174,12 +201,14 @@ impl DesktopViewWorker {
             pending_generation: None,
             requested_at: None,
             timeout_reported: false,
+            view_generation: 0,
+            last_signature: None,
             _thread: worker,
         })
     }
 
-    /// Queues one view probe for the currently verified Explorer-host generation.
-    /// It returns false while an older probe is in flight or the worker has exited.
+    /// Queues one view snapshot for the currently verified Explorer-host generation.
+    /// It returns false while an older snapshot is in flight or the worker has exited.
     pub fn request_probe(&mut self, generation: u64, host_identity: DesktopHostIdentity) -> bool {
         if self.pending_generation.is_some() {
             return false;
@@ -200,7 +229,7 @@ impl DesktopViewWorker {
         }
     }
 
-    /// Retrieves a completed probe without blocking the BGW host loop.
+    /// Retrieves a completed snapshot without blocking the BGW host loop.
     /// A timeout is diagnostic only: a blocked Shell call cannot be safely killed.
     pub fn poll(&mut self) -> Option<DesktopViewWorkerPoll> {
         match self.result_rx.try_recv() {
@@ -209,10 +238,20 @@ impl DesktopViewWorker {
                 self.requested_at = None;
                 self.timeout_reported = false;
                 return Some(match reply.result {
-                    Ok(probe) => DesktopViewWorkerPoll::Ready {
-                        generation: reply.generation,
-                        probe,
-                    },
+                    Ok(snapshot) => {
+                        let signature = ViewSignature::from_snapshot(reply.generation, &snapshot);
+                        let view_changed = self.last_signature != Some(signature);
+                        if view_changed {
+                            self.view_generation = self.view_generation.saturating_add(1).max(1);
+                            self.last_signature = Some(signature);
+                        }
+                        DesktopViewWorkerPoll::Ready {
+                            generation: reply.generation,
+                            view_generation: self.view_generation,
+                            view_changed,
+                            snapshot,
+                        }
+                    }
                     Err(message) => DesktopViewWorkerPoll::Failed {
                         generation: reply.generation,
                         message,

@@ -24,9 +24,11 @@ mod desktop_view_worker;
 #[cfg(any(windows, test))]
 mod event_router;
 mod native_event_pump;
+mod restore_journal_store;
 pub use desktop_store::{
     DesktopItemIdentityRecord, DesktopStateSnapshot, DesktopStateStore, DesktopStateStoreError,
 };
+pub use restore_journal_store::{DesktopRestoreJournalStore, RestoreJournalStoreError};
 
 #[cfg(windows)]
 use desktop_icon_pipeline::{DesktopIconContext, DesktopIconPipeline};
@@ -46,7 +48,7 @@ use wl_wlde::DesktopItemKind;
 use wl_wlde_win32::{
     enumerate_desktop_items, enumerate_monitors, is_same_desktop_host, monitor_desktop_host,
     watch_desktop_folders, DesktopFolder, DesktopInventoryItem, DesktopInventoryWaitResult,
-    DesktopInventoryWakeSignal, DesktopNamespaceItemKind, DesktopViewProbe,
+    DesktopInventoryWakeSignal, DesktopNamespaceItemKind, DesktopViewSnapshot,
 };
 
 #[cfg(windows)]
@@ -330,6 +332,23 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
     let mut last_native_event_report = Instant::now();
 
     let mut waiting_for_shell_logged = false;
+    let _restore_journal_store = match DesktopRestoreJournalStore::open_for_current_user() {
+        Ok(store) => {
+            let unresolved = store.unresolved_transactions().len();
+            report_status(&format!(
+                "WLDE durable restoration journal verified ({} record(s), {} unresolved); native desktop remains unchanged",
+                store.ledger().records().len(),
+                unresolved
+            ));
+            Some(store)
+        }
+        Err(error) => {
+            report_status(&format!(
+                "WLDE durable restoration journal unavailable or corrupt; native mutations remain disabled: {error}"
+            ));
+            None
+        }
+    };
     let desktop_state_store = match DesktopStateStore::for_current_user() {
         Ok(store) => Some(store),
         Err(error) => {
@@ -699,10 +718,17 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             if let Some(worker) = desktop_view_worker.as_mut() {
                 while let Some(update) = worker.poll() {
                     match update {
-                        DesktopViewWorkerPoll::Ready { generation, probe }
-                            if generation == current_host_generation =>
-                        {
-                            report_desktop_view_probe(Ok(probe));
+                        DesktopViewWorkerPoll::Ready {
+                            generation,
+                            view_generation,
+                            view_changed,
+                            snapshot,
+                        } if generation == current_host_generation => {
+                            report_desktop_view_snapshot(Ok((
+                                view_generation,
+                                view_changed,
+                                snapshot,
+                            )));
                         }
                         DesktopViewWorkerPoll::Ready { .. } => {
                             report_status(
@@ -714,7 +740,7 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                             generation,
                             message,
                         } if generation == current_host_generation => {
-                            report_desktop_view_probe(Err(message));
+                            report_desktop_view_snapshot(Err(message));
                         }
                         DesktopViewWorkerPoll::Failed { .. } => {
                             report_status(
@@ -747,7 +773,10 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             let icon_work_pending = desktop_icon_pipeline
                 .as_ref()
                 .is_some_and(DesktopIconPipeline::has_pending_work);
-            let wait_interval = if icon_work_pending {
+            let view_work_pending = desktop_view_worker
+                .as_ref()
+                .is_some_and(DesktopViewWorker::has_pending_work);
+            let wait_interval = if icon_work_pending || view_work_pending {
                 DESKTOP_ICON_POLL_INTERVAL
             } else {
                 DESKTOP_HOST_RECHECK_INTERVAL
@@ -919,13 +948,30 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
 }
 
 #[cfg(windows)]
-fn report_desktop_view_probe(result: Result<DesktopViewProbe, String>) {
+fn report_desktop_view_snapshot(result: Result<(u64, bool, DesktopViewSnapshot), String>) {
     match result {
-        Ok(probe) => report_status(&format!(
-            "WLDE Explorer Desktop IFolderView acquired: owner pid={} Desktop root verified via {}",
-            probe.owner_process_id(),
-            probe.location().as_str()
-        )),
+        Ok((view_generation, view_changed, snapshot)) => {
+            let probe = snapshot.probe();
+            let view_mode = snapshot
+                .view_mode()
+                .map(|mode| mode.to_string())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let positioned = snapshot
+                .items()
+                .iter()
+                .filter(|item| item.position.is_some())
+                .count();
+            report_status(&format!(
+                "WLDE Explorer Desktop IFolderView snapshot ready (view_gen={} changed={}): owner pid={} locator={} view_mode={} items={} positioned={}",
+                view_generation,
+                view_changed,
+                probe.owner_process_id(),
+                probe.location().as_str(),
+                view_mode,
+                snapshot.items().len(),
+                positioned
+            ));
+        }
         Err(error) => report_status(&format!(
             "WLDE Explorer Desktop IFolderView unavailable; native presentation remains unchanged: {error}"
         )),

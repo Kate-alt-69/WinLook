@@ -238,25 +238,32 @@ Non-Windows builds retain pure helper tests and return explicit
 monitor and HICON smoke checks require Windows CI. See the [shared library
 catalog](../README.md) for dependency selection and the repository-wide gate.
 
-## Live Explorer Desktop view probe
+## Live Explorer Desktop view probe and M1 snapshot
 
-\`probe_desktop_folder_view(&DesktopHostIdentity)\` attempts to acquire the
-actual Desktop \`IFolderView\` from the registered \`SWC_DESKTOP\` Shell window.
+`probe_desktop_folder_view(&DesktopHostIdentity)` attempts to acquire the
+actual Desktop `IFolderView` from the registered `SWC_DESKTOP` Shell window.
 It resolves the active Shell view, checks that its HWND owner is the exact
 Explorer process instance supplied by BGW, and verifies that the view folder's
-\`IPersistFolder2::GetCurFolder\` PIDL matches the virtual \`CSIDL_DESKTOP\`
-PIDL. It tries the \`CSIDL_DESKTOP\` VARIANT and \`VT_EMPTY\` locator forms
+`IPersistFolder2::GetCurFolder` PIDL matches the virtual `CSIDL_DESKTOP`
+PIDL. It tries the `CSIDL_DESKTOP` VARIANT and `VT_EMPTY` locator forms
 independently and reports which one succeeded.
 
-The function returns only a \`DesktopViewProbe\` containing the owner PID and
-locator form. COM pointers, HWNDs and PIDLs stay on the calling STA and are
-released there. It performs no selection, position, view-mode, icon or Shell
-registration changes. If the process identity, view HWND or Desktop-root
-check fails, it returns an error instead of accepting an arbitrary Explorer
-folder.
+`snapshot_desktop_folder_view(&DesktopHostIdentity)` extends that read-only
+acquisition (M1) by reading `GetCurrentViewMode`, `ItemCount(SVGIO_ALLVIEW)`
+(bounded to 4,096 items), `Items(SVGIO_ALLVIEW, IID_IEnumIDList)`, and
+`GetItemPosition` into a path-free `DesktopViewSnapshot`. It verifies count
+stability before and after enumeration, wraps every returned PIDL in
+`OwnedPidl` immediately, and revalidates `is_same_desktop_host`. Coordinates are
+view-relative, not virtual-screen or monitor coordinates.
 
-Call it from BGW's dedicated, message-aware STA worker.
-The separate DesktopViewWorker owns this acquisition path. Runtime acquisition
+The functions return only `DesktopViewProbe` / `DesktopViewSnapshot` without
+COM pointers, HWNDs, PIDLs, item names, or paths. They perform no selection,
+position, view-mode, icon or Shell registration changes. If the process
+identity, view HWND or Desktop-root check fails, they return an error instead of
+accepting an arbitrary Explorer folder.
+
+Call them from BGW's dedicated, message-aware STA worker.
+The separate `DesktopViewWorker` owns this acquisition path. Runtime acquisition
 and per-build compatibility still require an interactive Windows test;
 compiling the binding is not proof that a target build returns the expected
 live Desktop view.
@@ -264,20 +271,22 @@ live Desktop view.
 
 ## Interactive Desktop view smoke test
 
-The Win32 adapter contains an ignored, Windows-only smoke test that exercises
-the actual registered Shell Desktop view in the current logon session. Run it
+The Win32 adapter contains ignored, Windows-only smoke tests that exercise
+the actual registered Shell Desktop view in the current logon session. Run them
 from an ordinary terminal in a logged-on Explorer desktop session:
 
 ```powershell
 cargo test -p wl_wlde_win32 interactive_desktop_ifolderview_probe_reacquires_stable_desktop -- --ignored --nocapture
+cargo test -p wl_wlde_win32 interactive_desktop_ifolderview_snapshot_reads_bounded_positions -- --ignored --nocapture
 ```
 
-The test performs three read-only acquisitions, verifies the view HWND owner
-matches the exact Explorer process identity, checks that the Desktop-root
-verification succeeded, and confirms that the same Explorer process instance
-remained current. It does not hide or move icons, change view state, or mutate
-Explorer. Normal `cargo test` and CI skip this test because unattended build
-runners are not a substitute for a logged-on interactive desktop.
+The tests perform read-only acquisitions, verify the view HWND owner
+matches the exact Explorer process identity, check that the Desktop-root
+verification succeeded, confirm that the same Explorer process instance
+remained current, and verify bounded item-index consistency. They do not hide
+or move icons, change view state, or mutate Explorer. Normal `cargo test` and
+CI skip these tests because unattended build runners are not a substitute for a
+logged-on interactive desktop.
 
 A pass is evidence for the tested machine/build only. Record the Windows
 edition, version/build/UBR, architecture, session type and returned locator

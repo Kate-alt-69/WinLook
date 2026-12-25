@@ -16,13 +16,20 @@ Shared runtime library for WinLook's BGW process and the current WLDE desktop-in
   belongs to a non-Explorer shell, or cannot be queried.
 - Starts two separate bounded STA workers after each verified Explorer-host
   attachment: `DesktopNamespaceWorker` inventories the root Shell namespace,
-  while `DesktopViewWorker` independently probes the live Desktop
-  `IFolderView`. Both refresh every 30 seconds and carry the host generation;
-  namespace refresh also follows Desktop filesystem change notifications.
-  Stale-generation results are discarded.
-- Reports aggregate filesystem/virtual-item counts only; no Shell item names or
-  filesystem paths are written to the BGW diagnostic channel. PIDL-derived IDs
-  are session-only and are not passed into the persistent Group/layout store.
+  while `DesktopViewWorker` independently captures read-only `DesktopViewSnapshot`
+  records (M0 ownership + M1 view mode, item count, and view-relative item
+  positions) and tracks `view_generation` changes (M2). Both refresh every 30
+  seconds and carry the host generation; namespace refresh also follows Desktop
+  filesystem change notifications. Stale-generation results are discarded.
+- Opens and verifies BGW's single-writer durable restoration journal
+  (`DesktopRestoreJournalStore`, `%LOCALAPPDATA%\WinLook\WLDE\desktop-restore-journal.v1.log`)
+  with exclusive Windows file sharing (`share_mode(0)`), CRC32 frame integrity,
+  `FlushFileBuffers` (`sync_all`) at every transaction boundary, torn-tail
+  recovery, and fail-closed non-tail validation (M3 + M6 fault-injection tests).
+- Reports aggregate filesystem/virtual-item counts and view-snapshot totals
+  only; no Shell item names or filesystem paths are written to the BGW
+  diagnostic channel. PIDL-derived IDs are session-only and are not passed into
+  the persistent Group/layout store.
 - Each STA worker reports its own 20-second diagnostic timeout without
   blocking BGW or the other worker. Neither thread is killed or replaced while
   a Shell call may still be active.
@@ -87,13 +94,13 @@ trigger adapter must remain host-driven and platform-neutral.
 This is not the finished BGW runtime or the full Explorer Desktop Bridge. It
 does not register itself in Windows startup, expose Manager IPC or a stop
 command, provide a Manager-driven Group editing/save route, install a Shell
-COM extension or in-process hook, enumerate the live IFolderView desktop
-contents/order/filter/visibility state, suppress native icons, persist
-restoration journals, render wallpaper, display Groups or intercept context
-menus. Those operations remain gated on their dedicated
-capability and restoration implementations. The current local store can load
-and validate an existing Groups/layout snapshot, but it cannot receive edits
-from Manager until the authenticated IPC/configuration path is implemented.
+COM extension or in-process hook, suppress native icons, apply native desktop
+mutations through per-build M4 adapters, render wallpaper, display Groups or
+intercept context menus. Those operations remain gated on interactive M0/M1
+validation, M4 adapter ownership proofs, and full Windows fault-injection runs.
+The current local store can load and validate an existing Groups/layout
+snapshot, but it cannot receive edits from Manager until the authenticated
+IPC/configuration path is implemented.
 
 The shared runtime library is hosted by the independent `winlook-bgw` Cargo
 package under `rust/bgw/`. It is intentionally not a dependency of either

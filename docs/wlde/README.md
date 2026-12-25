@@ -381,21 +381,26 @@ separate crash-safe restoration journal remains mandatory. Microsoft COM
 requirements are in WLDE-035 of plan/references/SOURCES.md.
 
 
-## M0: read-only live Explorer Desktop view acquisition
+## M0–M3: live Explorer Desktop view acquisition, snapshot, and durable journal
 
-The Win32 adapter now contains a first read-only probe for the live Desktop
-view. It asks the registered Shell Windows collection for \`SWC_DESKTOP\`,
-resolves the active \`IShellView\` and requires \`IFolderView\`. BGW validates
-the returned view HWND against its exact Explorer process generation and
-checks the view folder PIDL against the virtual Desktop namespace root.
+The Win32 adapter contains read-only probe and snapshot paths for the live
+Desktop view (`probe_desktop_folder_view` for M0 and `snapshot_desktop_folder_view`
+for M1). It asks the registered Shell Windows collection for `SWC_DESKTOP`,
+resolves the active `IShellView` and requires `IFolderView`, validates the view
+HWND against BGW's exact Explorer process generation and virtual Desktop root
+PIDL, and captures a bounded (4,096-item) view-mode and view-relative item
+position snapshot without mutating Explorer state.
 
-The existing bounded BGW STA worker runs that probe alongside the separate
-root namespace inventory. It returns only aggregate inventory counts and a
-path-free view-probe result. It does not change Explorer presentation or pass
+BGW's bounded STA `DesktopViewWorker` runs that snapshot alongside the
+separate root namespace inventory and tracks `view_generation` changes (M2).
+BGW also opens and verifies the single-writer durable restoration journal
+(`wl_bgw_runtime::DesktopRestoreJournalStore`, M3) with exclusive file sharing,
+`FlushFileBuffers` (`sync_all`) transaction boundaries, torn-tail recovery, and
+fail-closed corruption handling. It does not change Explorer presentation or pass
 COM pointers, HWNDs, PIDLs, item names or paths into persistent state.
 
-**M0 is still partial:** the probe has not yet been run in interactive Windows
-VMs across the supported build/UBR matrix. Ownership, locator-form,
-Desktop-root and mixed-DPI/multi-monitor compatibility need live verification
-before M1 proceeds.
+**Remaining gates:** interactive Windows validation of M0/M1 across the
+supported build/UBR and mixed-DPI/multi-monitor matrix, M4 per-build adapter
+ownership proofs, and M6 end-to-end crash/fault-injection on Windows still gate
+M5 native icon suppression and Group presentation.
 
