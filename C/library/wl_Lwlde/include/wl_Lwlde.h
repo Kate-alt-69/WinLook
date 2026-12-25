@@ -520,4 +520,131 @@ unsigned int wl_Lwlde_desktop_context_actions(
     unsigned int action_capacity
 );
 
+/* Transactional DesktopGroups operations (last known-good state preserved on error). */
+wl_Lwlde_result wl_Lwlde_desktop_groups_add_group(
+    wl_Lwlde_desktop_groups *groups,
+    const wl_Lwlde_desktop_group *group,
+    const wl_Lwlde_desktop_item_ref *available_items,
+    unsigned int available_item_count
+);
+wl_Lwlde_result wl_Lwlde_desktop_groups_rename_group(
+    wl_Lwlde_desktop_groups *groups,
+    const char *group_id,
+    const char *new_label,
+    const wl_Lwlde_desktop_item_ref *available_items,
+    unsigned int available_item_count
+);
+wl_Lwlde_result wl_Lwlde_desktop_groups_add_members(
+    wl_Lwlde_desktop_groups *groups,
+    const char *group_id,
+    const char *const *members_to_add,
+    unsigned int add_count,
+    const wl_Lwlde_desktop_item_ref *available_items,
+    unsigned int available_item_count,
+    const char **scratch_member_ids,
+    unsigned int scratch_capacity
+);
+wl_Lwlde_result wl_Lwlde_desktop_groups_remove_members(
+    wl_Lwlde_desktop_groups *groups,
+    const char *group_id,
+    const char *const *members_to_remove,
+    unsigned int remove_count,
+    const wl_Lwlde_desktop_item_ref *available_items,
+    unsigned int available_item_count,
+    const char **scratch_member_ids,
+    unsigned int scratch_capacity
+);
+wl_Lwlde_result wl_Lwlde_desktop_groups_ungroup(
+    wl_Lwlde_desktop_groups *groups,
+    const char *group_id,
+    const wl_Lwlde_desktop_item_ref *available_items,
+    unsigned int available_item_count
+);
+
+/* Portable WLJR v1 CRC32 restoration journal codec & recovery planner. */
+#define WL_LWDE_MAX_RECORD_PAYLOAD_BYTES 768U
+#define WL_LWDE_MAX_RESTORE_JOURNAL_BYTES (4UL * 1024UL * 1024UL)
+#define WL_LWDE_JOURNAL_RESOURCE_CAPACITY 256U
+#define WL_LWDE_JOURNAL_OWNER_CAPACITY 256U
+
+typedef enum wl_Lwlde_journal_state {
+    WL_LWDE_JOURNAL_PENDING = 0,
+    WL_LWDE_JOURNAL_APPLIED = 1,
+    WL_LWDE_JOURNAL_RESTORE_STARTED = 2,
+    WL_LWDE_JOURNAL_RESTORED = 3,
+    WL_LWDE_JOURNAL_FAILED = 4
+} wl_Lwlde_journal_state;
+
+typedef enum wl_Lwlde_recovery_action {
+    WL_LWDE_RECOVERY_NONE = 0,
+    WL_LWDE_RECOVERY_RESUME_RESTORE = 1,
+    WL_LWDE_RECOVERY_ROLLBACK_ORIGINAL = 2,
+    WL_LWDE_RECOVERY_REPAIR_NEEDED = 3
+} wl_Lwlde_recovery_action;
+
+typedef struct wl_Lwlde_restore_record {
+    unsigned long sequence_lo;
+    unsigned long sequence_hi;
+    unsigned char transaction_id[16];
+    wl_Lwlde_journal_state state;
+    unsigned int adapter_id;
+    unsigned int adapter_version;
+    char resource[WL_LWDE_JOURNAL_RESOURCE_CAPACITY];
+    unsigned int resource_len;
+    unsigned char original_payload[WL_LWDE_MAX_RECORD_PAYLOAD_BYTES];
+    unsigned int original_len;
+    unsigned char applied_payload[WL_LWDE_MAX_RECORD_PAYLOAD_BYTES];
+    unsigned int applied_len;
+    char owner_token[WL_LWDE_JOURNAL_OWNER_CAPACITY];
+    unsigned int owner_len;
+} wl_Lwlde_restore_record;
+
+typedef struct wl_Lwlde_restore_ledger {
+    wl_Lwlde_restore_record *records;
+    unsigned int count;
+    unsigned int capacity;
+    unsigned long next_sequence_lo;
+} wl_Lwlde_restore_ledger;
+
+wl_Lwlde_result wl_Lwlde_restore_ledger_init(
+    wl_Lwlde_restore_ledger *ledger,
+    wl_Lwlde_restore_record *storage,
+    unsigned int capacity
+);
+wl_Lwlde_result wl_Lwlde_restore_ledger_begin(
+    wl_Lwlde_restore_ledger *ledger,
+    const unsigned char transaction_id[16],
+    unsigned int adapter_id,
+    unsigned int adapter_version,
+    const char *resource,
+    const unsigned char *original_payload,
+    unsigned int original_len,
+    const unsigned char *applied_payload,
+    unsigned int applied_len,
+    const char *owner_token,
+    wl_Lwlde_restore_record *record_out
+);
+wl_Lwlde_result wl_Lwlde_restore_ledger_transition(
+    wl_Lwlde_restore_ledger *ledger,
+    const unsigned char transaction_id[16],
+    wl_Lwlde_journal_state next_state,
+    wl_Lwlde_restore_record *record_out
+);
+wl_Lwlde_result wl_Lwlde_restore_record_encode(
+    const wl_Lwlde_restore_record *record,
+    unsigned char *out_bytes,
+    unsigned int out_capacity,
+    unsigned int *out_written
+);
+wl_Lwlde_result wl_Lwlde_restore_record_decode(
+    const unsigned char *bytes,
+    unsigned int byte_len,
+    unsigned int *bytes_consumed,
+    wl_Lwlde_restore_record *record_out
+);
+wl_Lwlde_recovery_action wl_Lwlde_restore_plan_recovery(
+    const wl_Lwlde_restore_ledger *ledger,
+    const unsigned char transaction_id[16]
+);
+
 #endif /* WL_LWLDE_H */

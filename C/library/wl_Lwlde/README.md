@@ -22,8 +22,13 @@ C89 companion to the portable WinLook Desktop Engine scene core.
 - Capability checks that keep interactive content and Groups unavailable until
   a platform adapter explicitly proves support and crash-safe restoration.
 - Bounded virtual desktop Group records over caller-supplied IDs for apps,
-  files and folders; replacement validates all references before updating the
-  caller-owned record array.
+  files and folders; transactional `add_group`, `rename_group`, `add_members`,
+  `remove_members`, `ungroup` and full `replace` operations validate all references
+  before updating the caller-owned record array.
+- Portable `WLJR` v1 CRC-32 restoration journal record codec
+  (`wl_Lwlde_restore_record_encode` / `wl_Lwlde_restore_record_decode`),
+  in-memory transition ledger (`wl_Lwlde_restore_ledger_*`) and recovery
+  planner (`wl_Lwlde_restore_plan_recovery`) matching `wl_wlde`.
 - Adaptive app-icon metadata plus a bounded RGBA compositor. It combines
   caller-decoded foreground/background layers, applies the safe zone and
   Circle/RoundedSquare/Squircle mask into a caller-owned output buffer.

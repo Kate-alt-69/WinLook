@@ -225,5 +225,17 @@ int main(void) {
     window = 0;
     assert(wl_lui_window_create(&description, &window) == WL_LUI_INVALID_ARGUMENT);
 
+    {
+        wl_lui_branding branding;
+        assert(wl_lui_branding_init(&branding, "WinLook", "WL", "Desktop suite") == WL_LUI_OK);
+        assert(wl_lui_branding_validate(&branding) == WL_LUI_OK);
+        assert(wl_lui_branding_init(&branding, "  ", "WL", "Tag") == WL_LUI_INVALID_ARGUMENT);
+        assert(strcmp(wl_lui_component_name(WL_LUI_COMPONENT_BRAND), "brand") == 0);
+        assert(strcmp(wl_lui_component_name(WL_LUI_COMPONENT_BRAND_MARK), "brand_mark") == 0);
+        assert(strcmp(wl_lui_component_name(WL_LUI_COMPONENT_PAGE_HEADER), "page_header") == 0);
+        assert(strcmp(wl_lui_component_name(WL_LUI_COMPONENT_PAGE_DESCRIPTION), "page_description") == 0);
+        assert(strcmp(wl_lui_component_name(WL_LUI_COMPONENT_TILE), "tile") == 0);
+    }
+
     return 0;
 }

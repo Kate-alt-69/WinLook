@@ -642,3 +642,14 @@ notification before waiting again.
 - The router invokes no callbacks. Receivers can be moved to their feature owner's selected thread/executor. The current `bgw.diagnostics` subscriber verifies the delivery path; WLDE scene-invalidation and `wl_animate` trigger consumers are not registered yet.
 - Mailbox overflow is reported and means that consumer has missed an invalidation; it must refresh from an authoritative snapshot rather than assume event replay. Per-window identity and metadata are still absent from the native observer.
 
+## C89 sync, Traton aliases/Quirks/XML, `wl_animate` triggers & BGW subscribers — 2026-12-25
+
+- Clarified OS scope: only `wl_ui` / `wl_Lui` maintains separate non-Windows backend abstractions; all other WinLook libraries remain Windows-focused.
+- Synced C89 libraries with Rust peers (`wl_Lcpuv`/`wl_Lgpuv` already in sync):
+  - `wl_Lanimate`: added C89 vector paint/alpha/style/document types, `wl_Lanimate_svg_parse_path` (allocation-free SVG `d` parser), and `wl_Lanimate_trigger_*` / `wl_Lanimate_stagger_delay_ms`.
+  - `wl_Lwlde`: added transactional `wl_Lwlde_desktop_groups_{add_group,rename_group,add_members,remove_members,ungroup}` plus portable `WLJR` v1 CRC-32 restore journal codec, ledger, and recovery planner.
+  - `wl_Lui`: added `wl_lui_branding` (`wl_lui_branding_init`, `wl_lui_branding_validate`) and semantic `wl_lui_component` identifiers.
+- Extended `wl_animate` (`trigger.rs`) with `TriggerSource`, `TriggerReaction`, `AnimationTriggerRule`, and `StaggerSchedule`.
+- Extended `wl_traton`: added `NamespacePath::resolve_release_alias`, expanded `ObjectRegistry::standard()` with `shell.desktop` (`host.generation`, `view.count`) and `dwm.composition` (`enabled`), added build/UBR-scoped `QuirkRegistry` (`quirks.rs`), and added bounded declarative XML `<traton-profile>` parser/compiler (`xml_profile.rs`).
+- Wired `wlde.scene_invalidation` and `wl_animate.triggers` bounded mailboxes alongside `bgw.diagnostics` in `wl_bgw_runtime` (`subscribers.rs` + `poll_native_window_events`), inspecting `take_dropped_events()` for overflow resync and mapping `TratonEventKind` to `wl_animate::TriggerSource`.
+

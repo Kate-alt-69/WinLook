@@ -447,6 +447,92 @@ int main(void)
         assert(context_actions[1] == WL_LWDE_CONTEXT_OPEN_DESKTOP_SETTINGS);
     }
 
+    {
+        wl_Lwlde_desktop_item_ref tx_items[3];
+        wl_Lwlde_desktop_group group_storage[4];
+        wl_Lwlde_desktop_groups tx_groups;
+        const char *g1_members[2] = { "item-a", "item-b" };
+        const char *add_list[1] = { "item-c" };
+        const char *remove_list[2] = { "item-a", "item-c" };
+        const char *scratch_members[8];
+        wl_Lwlde_desktop_group new_group;
+        wl_Lwlde_desktop_group bad_group;
+
+        memset(tx_items, 0, sizeof(tx_items));
+        strcpy(tx_items[0].id, "item-a"); strcpy(tx_items[0].label, "A"); tx_items[0].kind = WL_LWDE_DESKTOP_FILE;
+        strcpy(tx_items[1].id, "item-b"); strcpy(tx_items[1].label, "B"); tx_items[1].kind = WL_LWDE_DESKTOP_FOLDER;
+        strcpy(tx_items[2].id, "item-c"); strcpy(tx_items[2].label, "C"); tx_items[2].kind = WL_LWDE_DESKTOP_APPLICATION;
+
+        assert(wl_Lwlde_desktop_groups_init(&tx_groups, group_storage, 4U) == WL_LWDE_OK);
+        memset(&new_group, 0, sizeof(new_group));
+        strcpy(new_group.id, "grp-1"); strcpy(new_group.label, "Work");
+        new_group.member_ids = g1_members; new_group.member_count = 2U;
+        assert(wl_Lwlde_desktop_groups_add_group(&tx_groups, &new_group, tx_items, 3U) == WL_LWDE_OK);
+        assert(tx_groups.count == 1U);
+
+        memset(&bad_group, 0, sizeof(bad_group));
+        strcpy(bad_group.id, "grp-1"); strcpy(bad_group.label, "Dup");
+        bad_group.member_ids = g1_members; bad_group.member_count = 2U;
+        assert(wl_Lwlde_desktop_groups_add_group(&tx_groups, &bad_group, tx_items, 3U) == WL_LWDE_INVALID_DESKTOP_GROUP);
+        assert(tx_groups.count == 1U);
+
+        assert(wl_Lwlde_desktop_groups_rename_group(&tx_groups, "grp-1", "Projects", tx_items, 3U) == WL_LWDE_OK);
+        assert(strcmp(tx_groups.groups[0].label, "Projects") == 0);
+
+        assert(wl_Lwlde_desktop_groups_add_members(&tx_groups, "grp-1", add_list, 1U, tx_items, 3U, scratch_members, 8U) == WL_LWDE_OK);
+        assert(tx_groups.groups[0].member_count == 3U);
+
+        assert(wl_Lwlde_desktop_groups_remove_members(&tx_groups, "grp-1", remove_list, 2U, tx_items, 3U, scratch_members, 8U) == WL_LWDE_OK);
+        assert(tx_groups.groups[0].member_count == 1U);
+        assert(strcmp(tx_groups.groups[0].member_ids[0], "item-b") == 0);
+
+        assert(wl_Lwlde_desktop_groups_ungroup(&tx_groups, "grp-1", tx_items, 3U) == WL_LWDE_OK);
+        assert(tx_groups.count == 0U);
+    }
+
+    {
+        wl_Lwlde_restore_record records[8];
+        wl_Lwlde_restore_ledger ledger;
+        wl_Lwlde_restore_record rec;
+        wl_Lwlde_restore_record decoded;
+        unsigned char tx_id[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        const unsigned char orig[4] = { 0x10, 0x20, 0x30, 0x40 };
+        const unsigned char appl[4] = { 0xAA, 0xBB, 0xCC, 0xDD };
+        unsigned char frame[2048];
+        unsigned int written = 0U;
+        unsigned int consumed = 0U;
+
+        assert(wl_Lwlde_restore_ledger_init(&ledger, records, 8U) == WL_LWDE_OK);
+        assert(wl_Lwlde_restore_ledger_begin(
+            &ledger, tx_id, 1U, 1U, "desktop:primary",
+            orig, 4U, appl, 4U, "wlde-bgw", &rec
+        ) == WL_LWDE_OK);
+        assert(rec.state == WL_LWDE_JOURNAL_PENDING);
+        assert(wl_Lwlde_restore_plan_recovery(&ledger, tx_id) == WL_LWDE_RECOVERY_ROLLBACK_ORIGINAL);
+
+        assert(wl_Lwlde_restore_ledger_transition(&ledger, tx_id, WL_LWDE_JOURNAL_APPLIED, &rec) == WL_LWDE_OK);
+        assert(wl_Lwlde_restore_plan_recovery(&ledger, tx_id) == WL_LWDE_RECOVERY_ROLLBACK_ORIGINAL);
+
+        assert(wl_Lwlde_restore_ledger_transition(&ledger, tx_id, WL_LWDE_JOURNAL_RESTORE_STARTED, &rec) == WL_LWDE_OK);
+        assert(wl_Lwlde_restore_plan_recovery(&ledger, tx_id) == WL_LWDE_RECOVERY_RESUME_RESTORE);
+
+        assert(wl_Lwlde_restore_record_encode(&rec, frame, (unsigned int)sizeof(frame), &written) == WL_LWDE_OK);
+        assert(written > 14U);
+        assert(frame[0] == 'W' && frame[1] == 'L' && frame[2] == 'J' && frame[3] == 'R');
+
+        assert(wl_Lwlde_restore_record_decode(frame, written, &consumed, &decoded) == WL_LWDE_OK);
+        assert(consumed == written);
+        assert(decoded.state == WL_LWDE_JOURNAL_RESTORE_STARTED);
+        assert(strcmp(decoded.resource, "desktop:primary") == 0);
+        assert(decoded.original_len == 4U && memcmp(decoded.original_payload, orig, 4U) == 0);
+
+        frame[12] ^= 0xFFU;
+        assert(wl_Lwlde_restore_record_decode(frame, written, &consumed, &decoded) == WL_LWDE_INVALID_ARGUMENT);
+
+        assert(wl_Lwlde_restore_ledger_transition(&ledger, tx_id, WL_LWDE_JOURNAL_RESTORED, &rec) == WL_LWDE_OK);
+        assert(wl_Lwlde_restore_plan_recovery(&ledger, tx_id) == WL_LWDE_RECOVERY_NONE);
+    }
+
     puts("wl_Lwlde C89 core tests passed");
     return 0;
 }

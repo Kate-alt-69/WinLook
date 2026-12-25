@@ -68,6 +68,21 @@ impl NamespacePath {
     pub fn to_canonical_string(&self) -> String {
         self.to_string()
     }
+
+    /// Resolves family release aliases (`windows.10.*`, `windows.11.*`, `windows.server.*`)
+    /// or canonical targets against the active [`crate::WindowsTarget`].
+    pub fn resolve_release_alias(
+        &self,
+        target: &crate::WindowsTarget,
+    ) -> Result<Self, NamespacePathError> {
+        if !target.matches_selector(&self.target) {
+            return Err(NamespacePathError::InvalidTarget);
+        }
+
+        let mut resolved = self.clone();
+        resolved.target = target.release_selector().to_owned();
+        Ok(resolved)
+    }
 }
 
 impl FromStr for NamespacePath {
@@ -347,6 +362,39 @@ mod tests {
         assert_eq!(
             NamespacePath::parse("windows.10-22h2.shell.taskbar.items.visibility(item 42)"),
             Err(NamespacePathError::WhitespaceNotAllowed)
+        );
+    }
+
+    #[test]
+    fn resolves_family_release_aliases_against_installed_target() {
+        use crate::{Architecture, WindowsTarget, WindowsTargetInfo};
+
+        let win10 = WindowsTarget::from_info(WindowsTargetInfo {
+            product_name: Some("Windows 10 Pro".to_owned()),
+            display_version: Some("22H2".to_owned()),
+            edition: Some("Professional".to_owned()),
+            installation_type: Some("Client".to_owned()),
+            build_number: 19045,
+            update_build_revision: Some(5000),
+            process_architecture: Architecture::X64,
+            system_architecture: Architecture::X64,
+            process_id: 1,
+            session_id: 1,
+        })
+        .unwrap();
+
+        let alias = NamespacePath::parse("windows.10.shell.taskbar.surface.anchor").unwrap();
+        let resolved = alias.resolve_release_alias(&win10).unwrap();
+        assert_eq!(resolved.target(), "10-22h2");
+        assert_eq!(
+            resolved.to_canonical_string(),
+            "windows.10-22h2.shell.taskbar.surface.anchor"
+        );
+
+        let wrong_family = NamespacePath::parse("windows.11.shell.taskbar.surface.anchor").unwrap();
+        assert_eq!(
+            wrong_family.resolve_release_alias(&win10),
+            Err(NamespacePathError::InvalidTarget)
         );
     }
 }

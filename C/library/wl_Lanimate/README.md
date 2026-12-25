@@ -9,7 +9,9 @@
 - Linear, quadratic, cubic, sine and quartic easing functions.
 - `Point2`, RGBA, Vector3/4 and rectangle interpolation helpers.
 - Affine `Matrix3x2` composition/point transformation, normalized opacity and shortest-arc `Transform2D` interpolation.
-- The C implementation does not yet include the Rust SVG path parser or full vector scene model.
+- Vector paint (`Solid`, `LinearGradient`, `RadialGradient`), straight/premultiplied RGBA helpers, vector styles and document/item metadata.
+- Allocation-free C89 SVG `d` path parser (`wl_Lanimate_svg_parse_path`) writing into caller-owned `wl_Lanimate_path_command` buffers (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`).
+- Platform-neutral event/interaction triggers (`wl_Lanimate_trigger_rule`, `wl_Lanimate_trigger_reaction`) and deterministic `wl_Lanimate_stagger_schedule`.
 - Caller-owned scalar keyframe arrays with binary-search sampling and a cached per-playback segment cursor.
 - Caller-owned keyframe playback with delay, repeat/alternate direction, fill modes, pause/resume/cancel/restart and host-driven advancement.
 

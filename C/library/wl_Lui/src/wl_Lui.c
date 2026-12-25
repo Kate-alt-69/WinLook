@@ -447,3 +447,61 @@ void wl_lui_platform_destroy(void *native_handle) {
     (void)native_handle;
 }
 #endif
+
+static int wl_lui_copy_bounded_text(char *dst, unsigned int cap, const char *src, int allow_empty) {
+    unsigned int len;
+    unsigned int i;
+    int has_non_ws;
+
+    if (dst == 0 || src == 0 || cap == 0U) return 0;
+    len = (unsigned int)strlen(src);
+    if (len >= cap) return 0;
+    has_non_ws = 0;
+    for (i = 0U; i < len; ++i) {
+        if ((unsigned char)src[i] < 0x20U) return 0;
+        if (src[i] != ' ' && src[i] != '\t') has_non_ws = 1;
+    }
+    if (!allow_empty && !has_non_ws) return 0;
+    memcpy(dst, src, len + 1U);
+    return 1;
+}
+
+wl_lui_result wl_lui_branding_init(
+    wl_lui_branding *branding,
+    const char *title,
+    const char *mark,
+    const char *tagline
+) {
+    if (branding == 0) return WL_LUI_INVALID_ARGUMENT;
+    memset(branding, 0, sizeof(*branding));
+    if (!wl_lui_copy_bounded_text(branding->title, WL_LUI_BRAND_TITLE_CAPACITY, title, 0) ||
+        !wl_lui_copy_bounded_text(branding->mark, WL_LUI_BRAND_MARK_CAPACITY, mark, 0) ||
+        !wl_lui_copy_bounded_text(branding->tagline, WL_LUI_BRAND_TAGLINE_CAPACITY, tagline != 0 ? tagline : "", 1)) {
+        memset(branding, 0, sizeof(*branding));
+        return WL_LUI_INVALID_ARGUMENT;
+    }
+    return WL_LUI_OK;
+}
+
+wl_lui_result wl_lui_branding_validate(const wl_lui_branding *branding) {
+    wl_lui_branding check;
+    if (branding == 0) return WL_LUI_INVALID_ARGUMENT;
+    return wl_lui_branding_init(&check, branding->title, branding->mark, branding->tagline);
+}
+
+const char *wl_lui_component_name(wl_lui_component component) {
+    switch (component) {
+        case WL_LUI_COMPONENT_WINDOW: return "window";
+        case WL_LUI_COMPONENT_SURFACE: return "surface";
+        case WL_LUI_COMPONENT_NAVIGATION: return "navigation";
+        case WL_LUI_COMPONENT_CARD: return "card";
+        case WL_LUI_COMPONENT_BUTTON: return "button";
+        case WL_LUI_COMPONENT_LABEL: return "label";
+        case WL_LUI_COMPONENT_BRAND: return "brand";
+        case WL_LUI_COMPONENT_BRAND_MARK: return "brand_mark";
+        case WL_LUI_COMPONENT_PAGE_HEADER: return "page_header";
+        case WL_LUI_COMPONENT_PAGE_DESCRIPTION: return "page_description";
+        case WL_LUI_COMPONENT_TILE: return "tile";
+        default: return "unknown";
+    }
+}

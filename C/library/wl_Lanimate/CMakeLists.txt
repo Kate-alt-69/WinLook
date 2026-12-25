@@ -9,6 +9,9 @@ add_library(wl_Lanimate STATIC
     src/wl_Lanimate_track.c
     src/wl_Lanimate_animation.c
     src/wl_Lanimate_clock.c
+    src/wl_Lanimate_vector.c
+    src/wl_Lanimate_svg.c
+    src/wl_Lanimate_trigger.c
 )
 add_library(WinLook::Lanimate ALIAS wl_Lanimate)
 

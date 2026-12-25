@@ -102,3 +102,18 @@ pinned shortcuts, running-window buttons or notification-area icons.
 The portable core is safe Rust. The small Windows FFI boundary is isolated in
 `src/windows.rs`; non-Windows builds expose an explicit unsupported-platform
 result for target detection.
+
+## Extended modules
+
+- `NamespacePath::resolve_release_alias(&target)`: normalizes family aliases
+  (`windows.10.*`, `windows.11.*`, `windows.server.*`) to the detected
+  `WindowsTarget` release selector while rejecting cross-family mismatches.
+- `ObjectRegistry::standard()`: includes `shell.taskbar`, `display.monitor`,
+  `shell.desktop` (`host.generation`, `view.count`), and `dwm.composition`
+  (`enabled`).
+- `QuirkRegistry`: explicit family, build-number, UBR, and member-path quirk
+  records (`Info`, `Warning`, `WorkaroundRequired`, `Blocked`).
+- `xml_profile`: bounded (32 KiB / 128 operations) declarative `<traton-profile>`
+  parser and compiler that resolves release aliases, rejects scripts/DTDs/raw
+  commands, checks active quirks, and validates every operation through
+  `ObjectRegistry::validate`.
