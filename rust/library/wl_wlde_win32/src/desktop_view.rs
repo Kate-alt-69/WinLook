@@ -43,6 +43,52 @@ impl DesktopViewProbe {
     }
 }
 
+/// Maximum items read from the live Explorer Desktop IFolderView in one snapshot.
+pub const MAX_DESKTOP_VIEW_ITEMS: usize = 4_096;
+
+/// View-relative upper-left coordinate returned by `IFolderView::GetItemPosition`.
+///
+/// Coordinates are in the folder view's coordinate space, not virtual-screen or
+/// monitor-relative coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopViewPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// One transient item entry in a bounded read-only `IFolderView` snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopViewItemPosition {
+    pub enumeration_index: usize,
+    pub position: Option<DesktopViewPoint>,
+    pub position_hresult: Option<i32>,
+}
+
+/// Bounded, path-free read-only snapshot of Explorer's live Desktop `IFolderView`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopViewSnapshot {
+    probe: DesktopViewProbe,
+    view_mode: Option<u32>,
+    items: Vec<DesktopViewItemPosition>,
+}
+
+impl DesktopViewSnapshot {
+    /// Returns the M0 ownership and locator probe evidence for this view.
+    pub const fn probe(&self) -> DesktopViewProbe {
+        self.probe
+    }
+
+    /// Returns the folder view's reported `FOLDERVIEWMODE` if available.
+    pub const fn view_mode(&self) -> Option<u32> {
+        self.view_mode
+    }
+
+    /// Returns the transient item ordinals and view-relative positions.
+    pub fn items(&self) -> &[DesktopViewItemPosition] {
+        &self.items
+    }
+}
+
 /// Errors returned when the live Explorer Desktop view cannot be proven safe to use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopViewError {
@@ -77,6 +123,16 @@ pub enum DesktopViewError {
     DesktopRootMismatch,
     HostIdentityChanged,
     HostIdentityUnavailable(String),
+    ItemCount(i32),
+    InvalidItemCount,
+    TooManyItems(usize),
+    AllocationFailed,
+    ItemsEnumerator(i32),
+    EnumerateItems(i32),
+    UnstableItemCount {
+        before: usize,
+        after: usize,
+    },
 }
 
 impl fmt::Display for DesktopViewError {
@@ -160,6 +216,29 @@ impl fmt::Display for DesktopViewError {
             Self::HostIdentityUnavailable(message) => {
                 write!(f, "the Explorer desktop process could not be revalidated: {message}")
             }
+            Self::ItemCount(code) => {
+                write!(f, "IFolderView::ItemCount failed with HRESULT {code:#x}")
+            }
+            Self::InvalidItemCount => {
+                f.write_str("IFolderView::ItemCount returned a negative count")
+            }
+            Self::TooManyItems(count) => write!(
+                f,
+                "Desktop view reported {count} items, exceeding the {MAX_DESKTOP_VIEW_ITEMS}-item bound"
+            ),
+            Self::AllocationFailed => {
+                f.write_str("failed to allocate bounded Desktop view snapshot buffer")
+            }
+            Self::ItemsEnumerator(code) => {
+                write!(f, "IFolderView::Items failed with HRESULT {code:#x}")
+            }
+            Self::EnumerateItems(code) => {
+                write!(f, "IEnumIDList::Next failed with HRESULT {code:#x}")
+            }
+            Self::UnstableItemCount { before, after } => write!(
+                f,
+                "Desktop view item count changed during snapshot ({before} to {after})"
+            ),
         }
     }
 }
@@ -186,6 +265,26 @@ pub fn probe_desktop_folder_view(
     Err(DesktopViewError::UnsupportedPlatform)
 }
 
+/// Captures a bounded, read-only item-position and view-mode snapshot of Explorer's
+/// live Desktop `IFolderView` (M1) without mutating view state.
+///
+/// Call from BGW's dedicated message-aware STA worker. All COM interfaces and
+/// temporary PIDLs are released on the calling thread.
+#[cfg(windows)]
+pub fn snapshot_desktop_folder_view(
+    expected_host: &DesktopHostIdentity,
+) -> Result<DesktopViewSnapshot, DesktopViewError> {
+    desktop_view_platform::snapshot(expected_host)
+}
+
+/// Non-Windows builds never guess or emulate an Explorer Desktop view.
+#[cfg(not(windows))]
+pub fn snapshot_desktop_folder_view(
+    _expected_host: &DesktopHostIdentity,
+) -> Result<DesktopViewSnapshot, DesktopViewError> {
+    Err(DesktopViewError::UnsupportedPlatform)
+}
+
 #[cfg(any(windows, test))]
 pub(super) mod com_abi {
     pub(super) const VT_EMPTY: u16 = 0;
@@ -193,11 +292,26 @@ pub(super) mod com_abi {
     pub(super) const CSIDL_DESKTOP: i32 = 0;
     pub(super) const SWC_DESKTOP: i32 = 0x8;
     pub(super) const SWFO_NEEDDISPATCH: i32 = 0x1;
+    pub(super) const SVGIO_ALLVIEW: u32 = 0x2;
     // IDispatch occupies slots 0-6; Count/Item/_NewEnum/Register/
     // RegisterPending/Revoke/OnNavigate/OnActivated precede FindWindowSW.
     pub(super) const ISHELL_WINDOWS_FIND_WINDOW_SW_SLOT: usize = 15;
     // IUnknown + IOleWindow + the first ten IShellBrowser methods.
     pub(super) const ISHELL_BROWSER_QUERY_ACTIVE_SHELL_VIEW_SLOT: usize = 15;
+    // IUnknown (0-2) + GetCurrentViewMode(3), SetCurrentViewMode(4),
+    // GetFolder(5), Item(6? No: GetFolder=5, ItemCount=6, Items=7, GetSelectionMarkedItem=8,
+    // GetFocusedItem=9, GetItemPosition=10).
+    pub(super) const IFOLDER_VIEW_GET_CURRENT_VIEW_MODE_SLOT: usize = 3;
+    pub(super) const IFOLDER_VIEW_ITEM_COUNT_SLOT: usize = 6;
+    pub(super) const IFOLDER_VIEW_ITEMS_SLOT: usize = 7;
+    pub(super) const IFOLDER_VIEW_GET_ITEM_POSITION_SLOT: usize = 10;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(super) struct Point {
+        pub(super) x: i32,
+        pub(super) y: i32,
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -255,6 +369,12 @@ pub(super) mod com_abi {
         data2: 0x175c,
         data3: 0x11d1,
         data4: [0x95, 0xbe, 0x00, 0x60, 0x97, 0x97, 0xea, 0x4f],
+    };
+    pub(super) const IID_IENUM_ID_LIST: Guid = Guid {
+        data1: 0x0002_14f2,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
     };
 
     #[repr(C)]
@@ -668,20 +788,21 @@ mod desktop_view_platform {
             Err(error) => return Err(DesktopViewError::HostIdentityUnavailable(error.to_string())),
         }
 
-        Ok(DesktopViewProbe {
-            owner_process_id,
-            location,
-        })
+        Ok((
+            DesktopViewProbe {
+                owner_process_id,
+                location,
+            },
+            folder_view,
+        ))
     }
 
-    pub(super) fn probe(
+    fn acquire_view(
+        shell_windows: &OwnedComPtr,
         expected_host: &DesktopHostIdentity,
-    ) -> Result<DesktopViewProbe, DesktopViewError> {
-        let _apartment = ComApartment::initialize()?;
-        let shell_windows = create_shell_windows()?;
-
+    ) -> Result<(DesktopViewProbe, OwnedComPtr), DesktopViewError> {
         let csidl_result = acquire_and_validate(
-            &shell_windows,
+            shell_windows,
             expected_host,
             DesktopViewLocation::CsidlDesktop,
         );
@@ -690,14 +811,190 @@ mod desktop_view_platform {
         }
 
         let empty_result =
-            acquire_and_validate(&shell_windows, expected_host, DesktopViewLocation::Empty);
+            acquire_and_validate(shell_windows, expected_host, DesktopViewLocation::Empty);
         if empty_result.is_ok() {
             return empty_result;
         }
 
         Err(DesktopViewError::AcquisitionAttemptsFailed {
-            csidl_error: csidl_result.unwrap_err().to_string(),
-            empty_error: empty_result.unwrap_err().to_string(),
+            csidl_error: csidl_result
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default(),
+            empty_error: empty_result
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default(),
+        })
+    }
+
+    fn read_view_mode(folder_view: &OwnedComPtr) -> Option<u32> {
+        type GetCurrentViewModeFn = unsafe extern "system" fn(Handle, *mut u32) -> HResult;
+        let get_mode = unsafe {
+            vtable_method::<GetCurrentViewModeFn>(
+                folder_view.as_raw(),
+                IFOLDER_VIEW_GET_CURRENT_VIEW_MODE_SLOT,
+            )
+        };
+        let mut mode = 0u32;
+        let result = unsafe { get_mode(folder_view.as_raw(), &mut mode) };
+        if result == S_OK {
+            Some(mode)
+        } else {
+            None
+        }
+    }
+
+    fn read_item_count(folder_view: &OwnedComPtr) -> Result<i32, DesktopViewError> {
+        type ItemCountFn = unsafe extern "system" fn(Handle, u32, *mut i32) -> HResult;
+        let item_count = unsafe {
+            vtable_method::<ItemCountFn>(folder_view.as_raw(), IFOLDER_VIEW_ITEM_COUNT_SLOT)
+        };
+        let mut count = 0i32;
+        let result = unsafe { item_count(folder_view.as_raw(), SVGIO_ALLVIEW, &mut count) };
+        if result < 0 {
+            return Err(DesktopViewError::ItemCount(result));
+        }
+        if count < 0 {
+            return Err(DesktopViewError::InvalidItemCount);
+        }
+        Ok(count)
+    }
+
+    fn create_item_enumerator(folder_view: &OwnedComPtr) -> Result<OwnedComPtr, DesktopViewError> {
+        type ItemsFn = unsafe extern "system" fn(Handle, u32, *const Guid, *mut Handle) -> HResult;
+        let items =
+            unsafe { vtable_method::<ItemsFn>(folder_view.as_raw(), IFOLDER_VIEW_ITEMS_SLOT) };
+        let mut raw = ptr::null_mut();
+        let result = unsafe {
+            items(
+                folder_view.as_raw(),
+                SVGIO_ALLVIEW,
+                &IID_IENUM_ID_LIST,
+                &mut raw,
+            )
+        };
+        if result < 0 {
+            if let Some(unexpected) = unsafe { OwnedComPtr::from_raw(raw) } {
+                drop(unexpected);
+            }
+            return Err(DesktopViewError::ItemsEnumerator(result));
+        }
+        unsafe { OwnedComPtr::from_raw(raw) }
+            .ok_or(DesktopViewError::UnexpectedNull("IFolderView::Items"))
+    }
+
+    pub(super) fn probe(
+        expected_host: &DesktopHostIdentity,
+    ) -> Result<DesktopViewProbe, DesktopViewError> {
+        let _apartment = ComApartment::initialize()?;
+        let shell_windows = create_shell_windows()?;
+        let (probe, _view) = acquire_view(&shell_windows, expected_host)?;
+        Ok(probe)
+    }
+
+    pub(super) fn snapshot(
+        expected_host: &DesktopHostIdentity,
+    ) -> Result<DesktopViewSnapshot, DesktopViewError> {
+        let _apartment = ComApartment::initialize()?;
+        let shell_windows = create_shell_windows()?;
+        let (probe, folder_view) = acquire_view(&shell_windows, expected_host)?;
+
+        let view_mode = read_view_mode(&folder_view);
+        let before = read_item_count(&folder_view)?;
+        let count = usize::try_from(before).map_err(|_| DesktopViewError::InvalidItemCount)?;
+        if count > MAX_DESKTOP_VIEW_ITEMS {
+            return Err(DesktopViewError::TooManyItems(count));
+        }
+
+        let mut items = Vec::new();
+        items
+            .try_reserve_exact(count)
+            .map_err(|_| DesktopViewError::AllocationFailed)?;
+
+        let enumerator = create_item_enumerator(&folder_view)?;
+        type NextFn = unsafe extern "system" fn(Handle, u32, *mut Handle, *mut u32) -> HResult;
+        let next = unsafe { vtable_method::<NextFn>(enumerator.as_raw(), 3) };
+        type GetItemPositionFn = unsafe extern "system" fn(Handle, Handle, *mut Point) -> HResult;
+        let get_position = unsafe {
+            vtable_method::<GetItemPositionFn>(
+                folder_view.as_raw(),
+                IFOLDER_VIEW_GET_ITEM_POSITION_SLOT,
+            )
+        };
+
+        for enumeration_index in 0..count {
+            let mut raw_pidl = ptr::null_mut();
+            let mut fetched = 0u32;
+            let result = unsafe { next(enumerator.as_raw(), 1, &mut raw_pidl, &mut fetched) };
+            // Wrap any returned PIDL immediately so early returns never leak.
+            let pidl = NonNull::new(raw_pidl).map(OwnedPidl);
+            if result < 0 {
+                return Err(DesktopViewError::EnumerateItems(result));
+            }
+            if fetched != 1 {
+                return Err(DesktopViewError::UnstableItemCount {
+                    before: count,
+                    after: enumeration_index,
+                });
+            }
+            let pidl = pidl.ok_or(DesktopViewError::UnexpectedNull("IEnumIDList::Next"))?;
+
+            let mut point = Point { x: 0, y: 0 };
+            let pos_result =
+                unsafe { get_position(folder_view.as_raw(), pidl.as_raw(), &mut point) };
+            let (position, position_hresult) = if pos_result >= 0 {
+                (
+                    Some(DesktopViewPoint {
+                        x: point.x,
+                        y: point.y,
+                    }),
+                    None,
+                )
+            } else {
+                (None, Some(pos_result))
+            };
+            items.push(DesktopViewItemPosition {
+                enumeration_index,
+                position,
+                position_hresult,
+            });
+        }
+
+        let mut extra_pidl = ptr::null_mut();
+        let mut extra_fetched = 0u32;
+        let extra_result =
+            unsafe { next(enumerator.as_raw(), 1, &mut extra_pidl, &mut extra_fetched) };
+        let _extra_pidl = NonNull::new(extra_pidl).map(OwnedPidl);
+        if extra_result < 0 {
+            return Err(DesktopViewError::EnumerateItems(extra_result));
+        }
+        if extra_fetched != 0 {
+            return Err(DesktopViewError::UnstableItemCount {
+                before: count,
+                after: count.saturating_add(extra_fetched as usize),
+            });
+        }
+
+        let after = read_item_count(&folder_view)?;
+        let after_count = usize::try_from(after).map_err(|_| DesktopViewError::InvalidItemCount)?;
+        if after_count != count {
+            return Err(DesktopViewError::UnstableItemCount {
+                before: count,
+                after: after_count,
+            });
+        }
+
+        match is_same_desktop_host(expected_host) {
+            Ok(true) => {}
+            Ok(false) => return Err(DesktopViewError::HostIdentityChanged),
+            Err(error) => return Err(DesktopViewError::HostIdentityUnavailable(error.to_string())),
+        }
+
+        Ok(DesktopViewSnapshot {
+            probe,
+            view_mode,
+            items,
         })
     }
 }
@@ -819,8 +1116,25 @@ mod tests {
         );
         assert_eq!(SWC_DESKTOP, 0x8);
         assert_eq!(SWFO_NEEDDISPATCH, 0x1);
+        assert_eq!(SVGIO_ALLVIEW, 0x2);
         assert_eq!(ISHELL_WINDOWS_FIND_WINDOW_SW_SLOT, 15);
         assert_eq!(ISHELL_BROWSER_QUERY_ACTIVE_SHELL_VIEW_SLOT, 15);
+        assert_eq!(IFOLDER_VIEW_GET_CURRENT_VIEW_MODE_SLOT, 3);
+        assert_eq!(IFOLDER_VIEW_ITEM_COUNT_SLOT, 6);
+        assert_eq!(IFOLDER_VIEW_ITEMS_SLOT, 7);
+        assert_eq!(IFOLDER_VIEW_GET_ITEM_POSITION_SLOT, 10);
+        assert_eq!(MAX_DESKTOP_VIEW_ITEMS, 4_096);
+        assert_eq!(size_of::<Point>(), 8);
+        assert_eq!(align_of::<Point>(), 4);
+        assert_eq!(
+            guid_fields(IID_IENUM_ID_LIST),
+            (
+                0x0002_14f2,
+                0x0000,
+                0x0000,
+                [0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+            )
+        );
     }
 
     #[cfg(windows)]

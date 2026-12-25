@@ -34,7 +34,9 @@ pub use desktop_shell_icon::{
     MAX_DESKTOP_SHELL_ICON_DIMENSION,
 };
 pub use desktop_view::{
-    probe_desktop_folder_view, DesktopViewError, DesktopViewLocation, DesktopViewProbe,
+    probe_desktop_folder_view, snapshot_desktop_folder_view, DesktopViewError,
+    DesktopViewItemPosition, DesktopViewLocation, DesktopViewPoint, DesktopViewProbe,
+    DesktopViewSnapshot, MAX_DESKTOP_VIEW_ITEMS,
 };
 
 /// Win32 message sent after the display resolution or configuration changes.
