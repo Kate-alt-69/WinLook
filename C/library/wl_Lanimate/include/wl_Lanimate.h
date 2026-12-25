@@ -252,4 +252,191 @@ wl_Lanimate_result wl_Lanimate_frame_clock_resume(
 );
 void wl_Lanimate_frame_clock_reset(wl_Lanimate_frame_clock *clock);
 
+/* Vector paint, alpha-mode, SVG path, and trigger/stagger extensions. */
+typedef wl_Lanimate_point2 wl_Lanimate_vector2;
+
+#define WL_LANIMATE_MAX_GRADIENT_STOPS 16U
+#define WL_LANIMATE_MAX_SVG_INPUT_BYTES 65536U
+#define WL_LANIMATE_MAX_SVG_COMMANDS 4096U
+
+typedef enum wl_Lanimate_alpha_mode {
+    WL_LANIMATE_ALPHA_STRAIGHT = 0,
+    WL_LANIMATE_ALPHA_PREMULTIPLIED = 1
+} wl_Lanimate_alpha_mode;
+
+typedef enum wl_Lanimate_fill_rule {
+    WL_LANIMATE_FILL_NON_ZERO = 0,
+    WL_LANIMATE_FILL_EVEN_ODD = 1
+} wl_Lanimate_fill_rule;
+
+typedef enum wl_Lanimate_stroke_cap {
+    WL_LANIMATE_STROKE_CAP_BUTT = 0,
+    WL_LANIMATE_STROKE_CAP_ROUND = 1,
+    WL_LANIMATE_STROKE_CAP_SQUARE = 2
+} wl_Lanimate_stroke_cap;
+
+typedef enum wl_Lanimate_stroke_join {
+    WL_LANIMATE_STROKE_JOIN_MITER = 0,
+    WL_LANIMATE_STROKE_JOIN_ROUND = 1,
+    WL_LANIMATE_STROKE_JOIN_BEVEL = 2
+} wl_Lanimate_stroke_join;
+
+typedef struct wl_Lanimate_gradient_stop {
+    double offset;
+    wl_Lanimate_rgba color;
+} wl_Lanimate_gradient_stop;
+
+typedef struct wl_Lanimate_linear_gradient {
+    wl_Lanimate_point2 start;
+    wl_Lanimate_point2 end;
+    wl_Lanimate_gradient_stop stops[WL_LANIMATE_MAX_GRADIENT_STOPS];
+    unsigned int stop_count;
+} wl_Lanimate_linear_gradient;
+
+typedef struct wl_Lanimate_radial_gradient {
+    wl_Lanimate_point2 center;
+    double radius;
+    wl_Lanimate_gradient_stop stops[WL_LANIMATE_MAX_GRADIENT_STOPS];
+    unsigned int stop_count;
+} wl_Lanimate_radial_gradient;
+
+typedef enum wl_Lanimate_paint_kind {
+    WL_LANIMATE_PAINT_NONE = 0,
+    WL_LANIMATE_PAINT_SOLID = 1,
+    WL_LANIMATE_PAINT_LINEAR_GRADIENT = 2,
+    WL_LANIMATE_PAINT_RADIAL_GRADIENT = 3
+} wl_Lanimate_paint_kind;
+
+typedef struct wl_Lanimate_paint {
+    wl_Lanimate_paint_kind kind;
+    wl_Lanimate_rgba solid;
+    wl_Lanimate_linear_gradient linear;
+    wl_Lanimate_radial_gradient radial;
+} wl_Lanimate_paint;
+
+typedef struct wl_Lanimate_vector_style {
+    wl_Lanimate_paint fill;
+    wl_Lanimate_paint stroke;
+    double stroke_width;
+    wl_Lanimate_stroke_cap stroke_cap;
+    wl_Lanimate_stroke_join stroke_join;
+    double miter_limit;
+    wl_Lanimate_fill_rule fill_rule;
+    wl_Lanimate_alpha_mode alpha_mode;
+    wl_Lanimate_opacity opacity;
+} wl_Lanimate_vector_style;
+
+typedef enum wl_Lanimate_path_command_kind {
+    WL_LANIMATE_PATH_MOVE_TO = 0,
+    WL_LANIMATE_PATH_LINE_TO = 1,
+    WL_LANIMATE_PATH_CUBIC_TO = 2,
+    WL_LANIMATE_PATH_QUAD_TO = 3,
+    WL_LANIMATE_PATH_ARC_TO = 4,
+    WL_LANIMATE_PATH_CLOSE = 5
+} wl_Lanimate_path_command_kind;
+
+typedef struct wl_Lanimate_path_command {
+    wl_Lanimate_path_command_kind kind;
+    wl_Lanimate_point2 p1;
+    wl_Lanimate_point2 p2;
+    wl_Lanimate_point2 p3;
+    double rx;
+    double ry;
+    double x_axis_rotation_deg;
+    unsigned int large_arc;
+    unsigned int sweep;
+} wl_Lanimate_path_command;
+
+typedef struct wl_Lanimate_vector_path {
+    const wl_Lanimate_path_command *commands;
+    unsigned int count;
+} wl_Lanimate_vector_path;
+
+typedef struct wl_Lanimate_vector_item {
+    wl_Lanimate_vector_path path;
+    wl_Lanimate_transform2d transform;
+    wl_Lanimate_vector_style style;
+    wl_Lanimate_rect clip_rect;
+    unsigned int has_clip_rect;
+} wl_Lanimate_vector_item;
+
+typedef struct wl_Lanimate_vector_document {
+    double width;
+    double height;
+    wl_Lanimate_rect view_box;
+    unsigned int has_view_box;
+    const wl_Lanimate_vector_item *items;
+    unsigned int item_count;
+} wl_Lanimate_vector_document;
+
+typedef enum wl_Lanimate_trigger_source {
+    WL_LANIMATE_TRIGGER_WINDOW_ACTIVATED = 0,
+    WL_LANIMATE_TRIGGER_WINDOW_CREATED = 1,
+    WL_LANIMATE_TRIGGER_WINDOW_DESTROYED = 2,
+    WL_LANIMATE_TRIGGER_WINDOW_SHOWN = 3,
+    WL_LANIMATE_TRIGGER_WINDOW_GEOMETRY_CHANGED = 4,
+    WL_LANIMATE_TRIGGER_WINDOW_MINIMIZED = 5,
+    WL_LANIMATE_TRIGGER_WINDOW_RESTORED = 6,
+    WL_LANIMATE_TRIGGER_POINTER_ENTER = 7,
+    WL_LANIMATE_TRIGGER_POINTER_LEAVE = 8,
+    WL_LANIMATE_TRIGGER_PRESS = 9,
+    WL_LANIMATE_TRIGGER_FOCUS = 10,
+    WL_LANIMATE_TRIGGER_CUSTOM = 11
+} wl_Lanimate_trigger_source;
+
+typedef enum wl_Lanimate_trigger_reaction {
+    WL_LANIMATE_REACTION_PLAY = 0,
+    WL_LANIMATE_REACTION_PAUSE = 1,
+    WL_LANIMATE_REACTION_RESUME = 2,
+    WL_LANIMATE_REACTION_CANCEL = 3,
+    WL_LANIMATE_REACTION_RESTART = 4
+} wl_Lanimate_trigger_reaction;
+
+typedef struct wl_Lanimate_trigger_rule {
+    wl_Lanimate_trigger_source source;
+    unsigned int custom_id;
+    wl_Lanimate_trigger_reaction reaction;
+} wl_Lanimate_trigger_rule;
+
+typedef struct wl_Lanimate_stagger_schedule {
+    double base_delay_ms;
+    double step_delay_ms;
+} wl_Lanimate_stagger_schedule;
+
+wl_Lanimate_rgba wl_Lanimate_rgba_premultiply(wl_Lanimate_rgba color);
+wl_Lanimate_rgba wl_Lanimate_rgba_unpremultiply(wl_Lanimate_rgba color);
+wl_Lanimate_matrix3x2 wl_Lanimate_matrix3x2_translation(double dx, double dy);
+wl_Lanimate_matrix3x2 wl_Lanimate_matrix3x2_scale(double sx, double sy);
+wl_Lanimate_matrix3x2 wl_Lanimate_matrix3x2_rotation(double radians);
+wl_Lanimate_matrix3x2 wl_Lanimate_transform2d_to_matrix(wl_Lanimate_transform2d transform);
+wl_Lanimate_vector_style wl_Lanimate_vector_style_default(void);
+
+/* Parses an SVG `d` path string into caller-owned commands without heap allocation. */
+wl_Lanimate_result wl_Lanimate_svg_parse_path(
+    const char *path_data,
+    unsigned int path_len,
+    wl_Lanimate_path_command *out_commands,
+    unsigned int max_commands,
+    unsigned int *out_count
+);
+
+void wl_Lanimate_trigger_apply_tween(
+    wl_Lanimate_trigger_reaction reaction,
+    wl_Lanimate_tween *tween
+);
+void wl_Lanimate_trigger_apply_animation(
+    wl_Lanimate_trigger_reaction reaction,
+    wl_Lanimate_animation *animation
+);
+int wl_Lanimate_trigger_rule_evaluate(
+    wl_Lanimate_trigger_rule rule,
+    wl_Lanimate_trigger_source source,
+    unsigned int custom_id,
+    wl_Lanimate_trigger_reaction *reaction_out
+);
+double wl_Lanimate_stagger_delay_ms(
+    wl_Lanimate_stagger_schedule schedule,
+    unsigned int index
+);
+
 #endif /* WL_LANIMATE_H */

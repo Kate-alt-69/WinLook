@@ -12,6 +12,7 @@ mod easing;
 mod frame_clock;
 mod svg;
 mod track;
+mod trigger;
 mod tween;
 mod values;
 mod vector;
@@ -24,6 +25,7 @@ pub use easing::Easing;
 pub use frame_clock::{FrameClock, FrameClockError, FrameTick};
 pub use svg::{PathCommand, SvgPathError, SvgPathErrorKind, VectorPath};
 pub use track::{Keyframe, KeyframeTrack, TrackCursor, TrackError};
+pub use trigger::{AnimationTriggerRule, StaggerSchedule, TriggerReaction, TriggerSource};
 pub use tween::{PlaybackState, Tween};
 pub use values::{Interpolate, Point2, Rgba};
 pub use vector::{

@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <math.h>
+#include <string.h>
 
 #include "wl_Lanimate.h"
 
@@ -356,6 +357,98 @@ static void test_vector_geometry(void)
     assert(near_value(opacity.value, 0.0));
 }
 
+static void test_vector_paint_and_style(void)
+{
+    wl_Lanimate_rgba straight;
+    wl_Lanimate_rgba premul;
+    wl_Lanimate_rgba unpremul;
+    wl_Lanimate_vector_style style;
+    wl_Lanimate_transform2d xform;
+    wl_Lanimate_matrix3x2 m;
+    wl_Lanimate_point2 pt;
+
+    straight.r = 1.0; straight.g = 0.5; straight.b = 0.25; straight.a = 0.5;
+    premul = wl_Lanimate_rgba_premultiply(straight);
+    assert(near_value(premul.r, 0.5) && near_value(premul.g, 0.25) && near_value(premul.a, 0.5));
+    unpremul = wl_Lanimate_rgba_unpremultiply(premul);
+    assert(near_value(unpremul.r, 1.0) && near_value(unpremul.g, 0.5));
+
+    style = wl_Lanimate_vector_style_default();
+    assert(style.fill.kind == WL_LANIMATE_PAINT_NONE);
+    assert(style.alpha_mode == WL_LANIMATE_ALPHA_STRAIGHT);
+    assert(near_value(style.opacity.value, 1.0));
+
+    xform.translation.x = 10.0; xform.translation.y = -4.0;
+    xform.scale.x = 2.0; xform.scale.y = 3.0;
+    xform.rotation_radians = 0.0;
+    m = wl_Lanimate_transform2d_to_matrix(xform);
+    pt.x = 3.0; pt.y = 4.0;
+    pt = wl_Lanimate_matrix3x2_transform_point(m, pt);
+    assert(near_value(pt.x, 16.0) && near_value(pt.y, 8.0));
+}
+
+static void test_svg_path_parser(void)
+{
+    const char *sample = "M10 20 l5 -5 h5 v10 C25 25 30 30 35 20 A5 5 0 0145 20 Z";
+    wl_Lanimate_path_command cmds[32];
+    unsigned int count = 0U;
+    wl_Lanimate_result res;
+    wl_Lanimate_path_command small_buf[2];
+
+    res = wl_Lanimate_svg_parse_path(
+        sample,
+        (unsigned int)strlen(sample),
+        cmds,
+        32U,
+        &count
+    );
+    assert(res == WL_LANIMATE_OK);
+    assert(count == 7U);
+    assert(cmds[0].kind == WL_LANIMATE_PATH_MOVE_TO && near_value(cmds[0].p1.x, 10.0));
+    assert(cmds[1].kind == WL_LANIMATE_PATH_LINE_TO && near_value(cmds[1].p1.x, 15.0) && near_value(cmds[1].p1.y, 15.0));
+    assert(cmds[2].kind == WL_LANIMATE_PATH_LINE_TO && near_value(cmds[2].p1.x, 20.0));
+    assert(cmds[3].kind == WL_LANIMATE_PATH_LINE_TO && near_value(cmds[3].p1.y, 25.0));
+    assert(cmds[4].kind == WL_LANIMATE_PATH_CUBIC_TO && near_value(cmds[4].p3.x, 35.0));
+    assert(cmds[5].kind == WL_LANIMATE_PATH_ARC_TO && cmds[5].large_arc == 0U && cmds[5].sweep == 1U && near_value(cmds[5].p1.x, 45.0));
+    assert(cmds[6].kind == WL_LANIMATE_PATH_CLOSE);
+
+    assert(wl_Lanimate_svg_parse_path(
+        sample,
+        (unsigned int)strlen(sample),
+        small_buf,
+        2U,
+        &count
+    ) == WL_LANIMATE_INVALID_ARGUMENT);
+}
+
+static void test_triggers_and_stagger(void)
+{
+    wl_Lanimate_trigger_rule rule;
+    wl_Lanimate_trigger_reaction reaction = WL_LANIMATE_REACTION_CANCEL;
+    wl_Lanimate_tween tween;
+    wl_Lanimate_stagger_schedule stagger;
+
+    rule.source = WL_LANIMATE_TRIGGER_WINDOW_SHOWN;
+    rule.custom_id = 0U;
+    rule.reaction = WL_LANIMATE_REACTION_RESTART;
+
+    assert(wl_Lanimate_trigger_rule_evaluate(rule, WL_LANIMATE_TRIGGER_PRESS, 0U, &reaction) == 0);
+    assert(wl_Lanimate_trigger_rule_evaluate(rule, WL_LANIMATE_TRIGGER_WINDOW_SHOWN, 0U, &reaction) == 1);
+    assert(reaction == WL_LANIMATE_REACTION_RESTART);
+
+    wl_Lanimate_tween_init(&tween, 0.0, 100.0, 100.0, WL_LANIMATE_LINEAR);
+    wl_Lanimate_trigger_apply_tween(reaction, &tween);
+    assert(near_value(wl_Lanimate_tween_advance(&tween, 50.0), 50.0));
+    wl_Lanimate_trigger_apply_tween(WL_LANIMATE_REACTION_PAUSE, &tween);
+    assert(tween.state == WL_LANIMATE_PAUSED);
+    wl_Lanimate_trigger_apply_tween(WL_LANIMATE_REACTION_PLAY, &tween);
+    assert(tween.state == WL_LANIMATE_RUNNING);
+
+    stagger.base_delay_ms = 20.0;
+    stagger.step_delay_ms = 15.0;
+    assert(near_value(wl_Lanimate_stagger_delay_ms(stagger, 3U), 65.0));
+}
+
 int main(void)
 {
     test_tween_lifecycle();
@@ -367,5 +460,8 @@ int main(void)
     test_animation_runtime();
     test_shared_frame_clock();
     test_vector_geometry();
+    test_vector_paint_and_style();
+    test_svg_path_parser();
+    test_triggers_and_stagger();
     return 0;
 }

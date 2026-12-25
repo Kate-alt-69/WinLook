@@ -288,6 +288,70 @@ impl ObjectRegistry {
             .expect("static member");
         registry.register_object(display).expect("static object");
 
+        let mut desktop = ObjectDefinition::new("shell", "desktop", ObjectKind::ShellHost)
+            .expect("static desktop object");
+        desktop
+            .register_member(MemberDefinition {
+                path: "host.generation".to_owned(),
+                actions: [OperationAction::Read, OperationAction::Subscribe]
+                    .into_iter()
+                    .collect(),
+                value_schema: ValueSchema::Integer {
+                    minimum: 0,
+                    maximum: i64::MAX,
+                },
+                argument_policy: ArgumentPolicy::Forbidden,
+                argument_kinds: BTreeSet::new(),
+                capability_id: "shell.desktop.host-generation".to_owned(),
+                ownership: ObjectOwnership::Windows,
+                minimum_build: Some(10_240),
+                maximum_build: None,
+                provider_ids: vec!["wl_wlde_win32.desktop-host".to_owned()],
+                experimental: false,
+            })
+            .expect("static member");
+        desktop
+            .register_member(MemberDefinition {
+                path: "view.count".to_owned(),
+                actions: [OperationAction::Read].into_iter().collect(),
+                value_schema: ValueSchema::Integer {
+                    minimum: 0,
+                    maximum: 1024,
+                },
+                argument_policy: ArgumentPolicy::Forbidden,
+                argument_kinds: BTreeSet::new(),
+                capability_id: "shell.desktop.view-count".to_owned(),
+                ownership: ObjectOwnership::Windows,
+                minimum_build: Some(10_240),
+                maximum_build: None,
+                provider_ids: vec!["wl_wlde_win32.desktop-view".to_owned()],
+                experimental: false,
+            })
+            .expect("static member");
+        registry
+            .register_object(desktop)
+            .expect("static desktop object");
+
+        let mut dwm = ObjectDefinition::new("dwm", "composition", ObjectKind::ShellHost)
+            .expect("static dwm object");
+        dwm.register_member(MemberDefinition {
+            path: "enabled".to_owned(),
+            actions: [OperationAction::Read, OperationAction::Subscribe]
+                .into_iter()
+                .collect(),
+            value_schema: ValueSchema::Boolean,
+            argument_policy: ArgumentPolicy::Forbidden,
+            argument_kinds: BTreeSet::new(),
+            capability_id: "dwm.composition.enabled".to_owned(),
+            ownership: ObjectOwnership::Windows,
+            minimum_build: Some(10_240),
+            maximum_build: None,
+            provider_ids: vec!["wl_wlde_win32.dwm".to_owned()],
+            experimental: false,
+        })
+        .expect("static member");
+        registry.register_object(dwm).expect("static dwm object");
+
         registry
     }
 

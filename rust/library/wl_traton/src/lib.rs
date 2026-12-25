@@ -20,6 +20,9 @@ mod win_event;
 #[cfg(windows)]
 mod windows;
 
+mod quirks;
+mod xml_profile;
+
 pub use capability::{CapabilityError, CapabilityRecord, CapabilitySet, CapabilityStatus};
 pub use events::{
     BoundedEventQueue, EventQueueError, EventQueuePushResult, TratonEvent, TratonEventKind,
@@ -31,6 +34,7 @@ pub use provider::{
     AppliedState, OperationResult, OperationStatus, ProviderCatalog, ProviderDescriptor,
     ProviderError, ProviderKind, RestoreSnapshot, TranslationProvider, MAX_RESTORE_PAYLOAD_BYTES,
 };
+pub use quirks::{QuirkRecord, QuirkRegistry, QuirkSeverity};
 pub use registry::{
     ArgumentPolicy, MemberDefinition, ObjectDefinition, ObjectKind, ObjectOwnership,
     ObjectRegistry, OperationAction, PropertyValue, RegistryError, ValidatedOperation, ValueSchema,
@@ -44,3 +48,7 @@ pub use taskbar::{
     TASKBAR_WINDOW_DISCOVERY_CAPABILITY_ID, TASKBAR_WINDOW_DISCOVERY_PROVIDER_ID,
 };
 pub use win_event::{classify_win_event, WinEventCategory, WIN_EVENT_HOOK_RANGES};
+pub use xml_profile::{
+    compile_xml_profile, parse_xml_profile, CompiledXmlProfile, XmlProfileEntry, XmlProfileError,
+    MAX_XML_OPERATIONS, MAX_XML_PROFILE_BYTES,
+};

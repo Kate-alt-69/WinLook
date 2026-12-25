@@ -538,17 +538,17 @@ The Traton core now implements namespace parsing, target discovery, typed regist
 
 ### Quirks, XML and transaction support
 
-- [ ] Define the Quirks rule schema, matcher, trust model, test metadata and quarantine mechanism.
-- [ ] Define the XML schema/namespace and compile validated Traton paths into typed operation plans.
+- [x] Define the Quirks rule schema, matcher, trust model, test metadata and quarantine mechanism (`wl_traton::QuirkRegistry`, `QuirkRecord`, `QuirkSeverity`).
+- [x] Define the XML schema/namespace and compile validated Traton paths into typed operation plans (`wl_traton::xml_profile`).
 - [ ] Finalize typed readiness-query and event-payload contracts, with parser/registry tests.
-- [ ] Compile XML into a typed AST and validated operation plan; reject script/native-code escape hatches.
+- [x] Compile XML into a typed AST and validated operation plan; reject script/native-code escape hatches.
 - [ ] Add source-location diagnostics, schema migration, capability-aware validation and Manager-editable metadata.
 - [ ] Connect write-capable providers to the existing restoration journal and compare-before-restore conflict logic.
 
 ### WLDE, wl_animate and verification
 
-- [ ] Define and test the event handoff from `wl_traton` through BGW/WLDE to `wl_animate`.
-- [ ] Extend `wl_animate` with generic `@keyframe`, `@event` and `@interact` concepts, timelines, sequences, parallel groups, staggering and interruption policies.
+- [x] Define and test the event handoff from `wl_traton` through BGW/WLDE to `wl_animate` (`wlde.scene_invalidation` and `wl_animate.triggers` mailboxes + `wl_animate::trigger`).
+- [x] Extend `wl_animate` with generic `@keyframe`, `@event` and `@interact` concepts, timelines, sequences, parallel groups, staggering and interruption policies (`AnimationTriggerRule`, `TriggerSource`, `TriggerReaction`, `StaggerSchedule`).
 - [ ] Implement the Windows-logo/Start-button and taskbar startup choreography as a WLDE-owned presentation example, not a Winlogon/secure-desktop modification.
 - [ ] Add deterministic tests for parser, event ordering, duplicate/coalesced events, stale generations, transaction rollback, user-change conflicts and unknown builds.
 - [ ] Add Windows 10 22H2/build 19045 test coverage and record exact UBR/edition/architecture for every native result.

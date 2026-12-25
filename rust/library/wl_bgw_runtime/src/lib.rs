@@ -18,6 +18,8 @@ mod desktop_store;
 #[cfg(any(windows, test))]
 mod event_router;
 mod native_event_pump;
+#[cfg(any(windows, test))]
+mod subscribers;
 pub use desktop_store::{
     DesktopItemIdentityRecord, DesktopStateSnapshot, DesktopStateStore, DesktopStateStoreError,
 };
@@ -25,11 +27,13 @@ pub use desktop_store::{
 #[cfg(windows)]
 use desktop_icon_pipeline::{DesktopIconContext, DesktopIconPipeline};
 #[cfg(windows)]
-use event_router::{
-    EventKindFilter, EventMailbox, EventRouter, DEFAULT_EVENT_MAILBOX_CAPACITY,
-};
+use event_router::EventRouter;
 #[cfg(windows)]
 use native_event_pump::NativeEventPump;
+#[cfg(windows)]
+use subscribers::BgwEventSubscribers;
+#[cfg(windows)]
+use wl_animate::{AnimationTriggerRule, Easing, TriggerReaction, TriggerSource, Tween};
 #[cfg(windows)]
 use wl_traton::{TranslationProvider, WinEventCategory};
 #[cfg(windows)]
@@ -120,6 +124,7 @@ fn verify_current_desktop_host(
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn poll_native_window_events(
     pump: &mut Option<NativeEventPump>,
     wake_signal: Option<&DesktopInventoryWakeSignal>,
@@ -127,7 +132,9 @@ fn poll_native_window_events(
     event_clock: &Instant,
     queue: &mut wl_traton::BoundedEventQueue,
     event_router: &mut EventRouter,
-    diagnostic_receiver: &EventMailbox,
+    subscribers: &BgwEventSubscribers,
+    animation_rules: &[AnimationTriggerRule],
+    animation_tween: &mut Tween<f64>,
     pending_batches: &mut u64,
     pending_full_mailboxes: &mut u64,
     pending_disconnected_subscribers: &mut u64,
@@ -177,12 +184,14 @@ fn poll_native_window_events(
         }
     }
 
-    while diagnostic_receiver.try_recv().is_ok() {
-        *pending_batches = pending_batches.saturating_add(1);
+    let summary = subscribers.drain(animation_rules, animation_tween);
+    *pending_batches = pending_batches.saturating_add(summary.diagnostics_events);
+    if summary.wlde_dropped_events != 0 || summary.animate_dropped_events != 0 {
+        report_status(&format!(
+            "Traton subscriber overflow signaled resync (wlde.scene_invalidation dropped={}, wl_animate.triggers dropped={})",
+            summary.wlde_dropped_events, summary.animate_dropped_events
+        ));
     }
-    // The diagnostics consumer has no state to resynchronize. Feature-owner
-    // mailboxes must inspect this counter and refresh their snapshot on loss.
-    let _ = diagnostic_receiver.take_dropped_events();
 
     if pump.as_ref().is_some_and(|pump| !pump.is_running()) {
         let failure_code = pump.as_ref().and_then(NativeEventPump::failure_code);
@@ -296,21 +305,17 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
     };
     let mut traton_events = wl_traton::BoundedEventQueue::standard(1);
     let mut event_router = EventRouter::new();
-    let diagnostic_filter = EventKindFilter::only(
-        WinEventCategory::ALL
-            .into_iter()
-            .map(|category| category.event_kind()),
-    )
-    .expect("the native WinEvent observer has at least one category");
-    let diagnostic_receiver = event_router
-        .subscribe(
-            "bgw.diagnostics",
-            diagnostic_filter,
-            DEFAULT_EVENT_MAILBOX_CAPACITY,
-        )
-        .expect("the built-in BGW diagnostics subscription is valid");
+    let event_subscribers = BgwEventSubscribers::register(&mut event_router)
+        .expect("the built-in BGW event subscriptions are valid");
+    let animation_rules = [
+        AnimationTriggerRule::new(TriggerSource::WindowActivated, TriggerReaction::Restart),
+        AnimationTriggerRule::new(TriggerSource::WindowShown, TriggerReaction::Play),
+        AnimationTriggerRule::new(TriggerSource::WindowMinimized, TriggerReaction::Pause),
+        AnimationTriggerRule::new(TriggerSource::WindowRestored, TriggerReaction::Resume),
+    ];
+    let mut animation_tween = Tween::new(0.0_f64, 1.0, Duration::from_millis(160), Easing::Linear);
     report_status(&format!(
-        "Traton event router initialized with {} bounded subscriber mailbox",
+        "Traton event router initialized with {} bounded subscriber mailboxes",
         event_router.subscriber_count()
     ));
     let event_clock = Instant::now();
@@ -347,7 +352,13 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             windows_target.as_ref(),
             &event_clock,
             &mut traton_events,
+            &mut event_router,
+            &event_subscribers,
+            &animation_rules,
+            &mut animation_tween,
             &mut native_window_event_batches,
+            &mut native_event_full_mailboxes,
+            &mut native_event_disconnected_subscribers,
             &mut last_native_event_report,
         );
         let monitor = match monitor_desktop_host() {
@@ -376,7 +387,13 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                     windows_target.as_ref(),
                     &event_clock,
                     &mut traton_events,
+                    &mut event_router,
+                    &event_subscribers,
+                    &animation_rules,
+                    &mut animation_tween,
                     &mut native_window_event_batches,
+                    &mut native_event_full_mailboxes,
+                    &mut native_event_disconnected_subscribers,
                     &mut last_native_event_report,
                 );
                 continue;
@@ -635,7 +652,9 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                 &event_clock,
                 &mut traton_events,
                 &mut event_router,
-                &diagnostic_receiver,
+                &event_subscribers,
+                &animation_rules,
+                &mut animation_tween,
                 &mut native_window_event_batches,
                 &mut native_event_full_mailboxes,
                 &mut native_event_disconnected_subscribers,

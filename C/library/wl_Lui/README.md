@@ -39,6 +39,11 @@ Call `wl_lui_theme_init` or `wl_lui_style_init` before changing fields. Theme
 values include light, dark and high-contrast semantic palettes, typography,
 spacing, control sizing, focus and motion preferences. A C theme can be shared
 between windows and changed at runtime with `wl_lui_window_set_theme`.
+Use `wl_lui_branding_init` / `wl_lui_branding_validate` and semantic
+`wl_lui_component` identifiers (`brand`, `brand_mark`, `page_header`,
+`page_description`, `tile`, etc.) when binding host-rendered chrome. (`wl_ui` /
+`wl_Lui` is the sole WinLook library designed with separate OS backend adapters;
+all other WinLook platform components remain Windows-focused.)
 
 `wl_lui_style` is an opt-in override with a bitmask. The active backend reports
 supported fields through `wl_lui_style_capabilities()`; do not assume that a

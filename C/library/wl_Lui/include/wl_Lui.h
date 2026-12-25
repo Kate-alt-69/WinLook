@@ -210,6 +210,40 @@ void wl_lui_window_destroy(wl_lui_window *window);
 /* Returns a stable, human-readable description for a result code. */
 const char *wl_lui_result_string(wl_lui_result result);
 
+/* Brand identity & semantic UI component identifiers (synced with wl_ui_core). */
+#define WL_LUI_BRAND_TITLE_CAPACITY 64U
+#define WL_LUI_BRAND_MARK_CAPACITY 16U
+#define WL_LUI_BRAND_TAGLINE_CAPACITY 128U
+
+typedef enum wl_lui_component {
+    WL_LUI_COMPONENT_WINDOW = 0,
+    WL_LUI_COMPONENT_SURFACE = 1,
+    WL_LUI_COMPONENT_NAVIGATION = 2,
+    WL_LUI_COMPONENT_CARD = 3,
+    WL_LUI_COMPONENT_BUTTON = 4,
+    WL_LUI_COMPONENT_LABEL = 5,
+    WL_LUI_COMPONENT_BRAND = 6,
+    WL_LUI_COMPONENT_BRAND_MARK = 7,
+    WL_LUI_COMPONENT_PAGE_HEADER = 8,
+    WL_LUI_COMPONENT_PAGE_DESCRIPTION = 9,
+    WL_LUI_COMPONENT_TILE = 10
+} wl_lui_component;
+
+typedef struct wl_lui_branding {
+    char title[WL_LUI_BRAND_TITLE_CAPACITY];
+    char mark[WL_LUI_BRAND_MARK_CAPACITY];
+    char tagline[WL_LUI_BRAND_TAGLINE_CAPACITY];
+} wl_lui_branding;
+
+wl_lui_result wl_lui_branding_init(
+    wl_lui_branding *branding,
+    const char *title,
+    const char *mark,
+    const char *tagline
+);
+wl_lui_result wl_lui_branding_validate(const wl_lui_branding *branding);
+const char *wl_lui_component_name(wl_lui_component component);
+
 #ifdef __cplusplus
 }
 #endif
