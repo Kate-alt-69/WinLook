@@ -376,7 +376,11 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             windows_target.as_ref(),
             &event_clock,
             &mut traton_events,
+            &mut event_router,
+            &diagnostic_receiver,
             &mut native_window_event_batches,
+            &mut native_event_full_mailboxes,
+            &mut native_event_disconnected_subscribers,
             &mut last_native_event_report,
         );
         let monitor = match monitor_desktop_host() {
@@ -405,7 +409,11 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                     windows_target.as_ref(),
                     &event_clock,
                     &mut traton_events,
+                    &mut event_router,
+                    &diagnostic_receiver,
                     &mut native_window_event_batches,
+                    &mut native_event_full_mailboxes,
+                    &mut native_event_disconnected_subscribers,
                     &mut last_native_event_report,
                 );
                 continue;
