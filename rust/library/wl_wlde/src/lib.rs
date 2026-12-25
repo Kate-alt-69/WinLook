@@ -20,7 +20,11 @@ pub use wl_gpuv as gpu;
 
 mod adaptive_icon;
 mod desktop;
+mod external_dispatch;
 mod game_mode;
+mod lively;
+mod presentation;
+mod rainmeter;
 mod resource;
 mod restore_journal;
 mod store;
@@ -39,9 +43,25 @@ pub use desktop::{
     DEFAULT_ADAPTIVE_ICON_SAFE_ZONE_PERCENT, DESKTOP_LAYOUT_COORDINATE_MAX, MAX_DESKTOP_GROUPS,
     MAX_DESKTOP_GROUP_MEMBERS, MAX_DESKTOP_INVENTORY_ITEMS, MAX_DESKTOP_LAYOUT_ENTRIES,
 };
+pub use external_dispatch::{
+    ExternalCommandDispatcher, ExternalDispatchRecord, ExternalEngineCommand,
+    ExternalEngineOutcome, ExternalEngineRequest, MonitorPresentationCoordinator,
+    MAX_EXTERNAL_DISPATCH_HISTORY,
+};
 pub use game_mode::{
     resolve_game_mode, GameModeError, GameModePolicy, GameModeProfile, GameModeSignals,
     MAX_GAME_MODE_PROFILES,
+};
+pub use lively::{
+    LivelyCloseTarget, LivelyInstall, LivelyIntegrationError, LivelySeekPosition, LivelyTarget,
+    LivelyTargetKind,
+};
+pub use presentation::{
+    MonitorPresentationAssignment, MonitorPresentationMap, PresentationMapError, WallpaperPresenter,
+};
+pub use rainmeter::{
+    RainmeterConfig, RainmeterIni, RainmeterInstall, RainmeterIntegrationError,
+    RainmeterSkinPackage, RainmeterVisibility,
 };
 pub use resource::{
     ResourceGovernor, ResourcePolicy, ResourcePolicyError, ResourcePressure, ResourceSample,

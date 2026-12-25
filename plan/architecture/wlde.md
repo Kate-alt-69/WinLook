@@ -94,8 +94,15 @@ Per-app profiles: Normal, Optimize, Suspend. Optimize reduces target frame caden
 ## Store/community
 The Store is integrated into WLDE. Support user-selected/community-operated catalogs, GitHub releases, self-hosted indexes, independent websites and local import. Avoid mandatory dependence on one central WinLook-operated server. Catalog entries should expose publisher, package hash/signature, license, OS/capability compatibility, permissions and resource hints. Local wallpapers work offline.
 
-## Rainmeter
-Parsing .rmskin is not full runtime compatibility. Research measures, meters, variables, bangs/actions, plugins, manifest variations and licensing. See [Rainmeter documentation](https://docs.rainmeter.net/) and [source](https://github.com/rainmeter/rainmeter).
+## External engine integrations
+
+WLDE now has a documented out-of-process command-adapter layer for Wallpaper Engine, Lively Wallpaper and Rainmeter. The Rust wl_wlde crate builds typed commands for Lively's documented CLI and Rainmeter's documented command-line bangs. These adapters do not embed external engines or use their private IPC protocols. See [WLDE external integration architecture](wlde-integrations.md).
+
+Lively is treated as an existing external player. It must already be running; its official command utility is preferred. Rainmeter is controlled through documented config bangs. The official SkinInstaller remains responsible for .rmskin confirmation/installation.
+
+Rainmeter's plugin API executes native plugin DLLs inside Rainmeter. WinLook does not load those DLLs into BGW. Parsing .rmskin is not full runtime compatibility: measures, meters, variables, bangs/actions, manifests, plugin dependencies, architecture and licensing remain separate compatibility concerns. The first bridge is external control only, not an interpreter or compatible clone.
+
+The portable MonitorPresentationMap contract selects exactly one wallpaper presenter per current monitor: native WLDE, Wallpaper Engine or Lively. It validates complete mappings against the live monitor snapshot and preserves the previous valid map when a candidate is stale or incomplete. Rainmeter remains a separate widget-overlay runtime. This does not launch processes or prove a hand-off succeeded; Manager/BGW IPC and command-result observation must precede any runtime-active ownership switch. Rainmeter 4.5.28 is the latest stable 4.5 line; 5.0.0 RC2 is prerelease as of November 16, 2026. The version-history and current homepage summaries disagree on the older Windows/32-bit cutoff around 4.5.28, so WLDE must not gate compatibility from that wording without an installer/build matrix.
 
 ## Detailed runtime design
 
@@ -494,8 +501,9 @@ represented by a static RGBA image. It flushes GDI before reading DIB memory
 and restores the original selected object before deleting the DIB. The output
 is compatible with the portable adaptive icon input. BGW now supplies a
 bounded memory cache keyed by item identity, DPI, theme and icon-size policy.
-Feeding the cached pixels into a presenter and enabling Groups remain later work. Virtual Shell namespace items and exact Explorer view
-membership still require PIDL/IFolderView integration. See WLDE-028–030 in
+Feeding the cached pixels into a presenter and enabling Groups remain later work. Virtual Shell namespace items now have a separate read-only root-namespace
+inventory; exact Explorer view membership still requires IFolderView integration.
+See WLDE-028–030 in
 `plan/references/SOURCES.md`.
 
 
@@ -525,3 +533,91 @@ desktop presenter: no icon is hidden or replaced, no Shell registration
 changes, and no Group is shown. The crash-safe native
 restoration journal remains a hard gate for presentation. See WLDE-028–036 in
 plan/references/SOURCES.md.
+
+
+## Read-only Shell Desktop namespace inventory — 2026-11-16
+
+The modern Win32 adapter now exposes enumerate_desktop_namespace_items()
+using SHGetDesktopFolder, IShellFolder::EnumObjects, GetAttributesOf and
+GetDisplayNameOf. It snapshots at most 4,096 direct namespace children,
+validates each returned single-level PIDL, and bounds retained label/path text.
+Filesystem-backed objects may expose an ephemeral parsing path; virtual
+objects are classified separately.
+
+PIDL hashes are session-scoped diagnostics, not stable item identities. Never
+persist them into Groups, templates or remote state. No Shell item path or name
+is emitted in BGW logs. BGW requests snapshots on verified Explorer attachment,
+every 30 seconds and after filesystem Desktop notifications through one
+isolated STA worker with a single in-flight request. Results carry an
+Explorer-host generation so a previous host's result is discarded after
+restart. A 20-second delay is logged but the worker is not killed/replaced; a
+blocked Shell provider must not cause unbounded thread creation or block the
+BGW monitor loop.
+
+This is not IFolderView and does not describe the current visible/filter/order/
+position/selection state of Explorer's desktop view. It does not hide, register,
+replace or draw icons, install an in-process hook, route context menus or enable
+Groups. Native presentation remains disabled until the separate restoration
+journal and per-generation bridge are implemented and tested.
+
+See WLDE-040–045 in the plan/references/SOURCES.md file.
+
+
+## Read-only Explorer Desktop IFolderView acquisition — M0
+
+The candidate public acquisition path uses IShellWindows::FindWindowSW
+with SWC_DESKTOP, obtains the Desktop's top-level IShellBrowser through
+SID_STopLevelBrowser, calls QueryActiveShellView, and queries the resulting
+IShellView for IFolderView. This is distinct from the existing
+SHGetDesktopFolder()->EnumObjects namespace inventory: it targets the live
+view's collection.
+
+M0 now has a source-backed acquisition design and an Explorer-owner verification
+strategy using IShellView::GetWindow / GetWindowThreadProcessId against BGW's
+exact monitored Explorer process generation. The interface chain, Desktop-root
+check, STA lifetime, failure handling, and M0/M1 validation matrix are specified
+in [desktop-view-acquisition.md](desktop-view-acquisition.md).
+
+**Status remains PARTIAL:** the acquisition path is identified, but no WinLook
+runtime probe or Windows VM/device test has verified it on the target build
+matrix. Do not treat M0 as complete, implement M1 against an unverified view,
+or enable native desktop presentation. The restoration/ownership gates remain
+independent and mandatory.
+
+
+## Read-only Explorer Desktop IFolderView probe — M0 implementation
+
+The modern Win32 adapter now exposes \`probe_desktop_folder_view(&DesktopHostIdentity)\`.
+It attempts the documented Shell COM route through \`IShellWindows::FindWindowSW\`
+with \`SWC_DESKTOP\`, obtains the top-level \`IShellBrowser\`, queries the active
+\`IShellView\`, and requires \`IFolderView\`.
+
+The adapter checks the HWND returned by \`IShellView::GetWindow\` against the
+exact Explorer process identity already discovered by BGW. It obtains the
+active view folder through \`IFolderView::GetFolder\`, queries
+\`IPersistFolder2::GetCurFolder\`, and compares that absolute PIDL with the
+virtual \`CSIDL_DESKTOP\` root. It also revalidates the Explorer process after
+the COM calls. All COM references and PIDLs remain on the STA; only the owner
+PID and locator-form enum are returned.
+
+BGW's dedicated DesktopViewWorker runs this probe on its own bounded,
+message-aware STA. The independent DesktopNamespaceWorker continues to
+enumerate the root Shell namespace on a separate STA. Each has one single-flight
+request, host-generation tagging and its own diagnostic timeout, so a blocked
+view probe cannot stall namespace inventory. Both report only bounded,
+path-free results. A view-probe failure does not stop namespace inventory and
+never activates native presentation.
+
+**M0 status is PARTIAL:** this is a compiled-code candidate, not a runtime
+compatibility claim. Interactive Windows VM/device checks for view ownership,
+Desktop-root PIDL equality, both locator forms, host/view recreation, empty and
+hidden desktop states, multiple monitors and mixed DPI remain outstanding.
+The full design and gate are in
+[desktop-view-acquisition.md](desktop-view-acquisition.md).
+
+
+
+The manual COM VARIANT representation uses two pointer-sized union words so
+the full native ABI is reserved (24 bytes x64, 16 bytes x86). Architecture-
+specific tests assert these sizes; the probe must not pass an undersized
+VARIANT to FindWindowSW.

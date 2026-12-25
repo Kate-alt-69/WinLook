@@ -12,7 +12,9 @@ use wl_wlde::{MonitorTopology, TopologyError};
 
 mod desktop_browser;
 mod desktop_inventory;
+mod desktop_namespace;
 mod desktop_shell_icon;
+mod desktop_view;
 pub use desktop_browser::{
     DesktopBrowserBounds, DesktopBrowserError, DesktopBrowserItemPosition, DesktopBrowserPoint,
     DesktopBrowserSnapshot, DesktopBrowserWindow, OwnedDesktopBrowser, MAX_DESKTOP_BROWSER_ITEMS,
@@ -22,10 +24,19 @@ pub use desktop_inventory::{
     DesktopInventoryItem, DesktopInventoryWaitResult, DesktopInventoryWakeSignal,
     DesktopInventoryWatcher, DesktopItemIdentityStability, MAX_DESKTOP_INVENTORY_ITEMS,
 };
+pub use desktop_namespace::{
+    enumerate_desktop_namespace_items, DesktopNamespaceError, DesktopNamespaceItem,
+    DesktopNamespaceItemKind, DesktopNamespaceSnapshot, MAX_DESKTOP_NAMESPACE_ITEMS,
+};
 pub use desktop_shell_icon::{
     extract_desktop_shell_icon, rasterize_desktop_shell_icon_rgba, DesktopShellIcon,
     DesktopShellIconError, DesktopShellIconRgba, DesktopShellIconSize,
     MAX_DESKTOP_SHELL_ICON_DIMENSION,
+};
+pub use desktop_view::{
+    probe_desktop_folder_view, snapshot_desktop_folder_view, DesktopViewError,
+    DesktopViewItemPosition, DesktopViewLocation, DesktopViewPoint, DesktopViewProbe,
+    DesktopViewSnapshot, MAX_DESKTOP_VIEW_ITEMS,
 };
 
 /// Win32 message sent after the display resolution or configuration changes.

@@ -14,6 +14,30 @@ Shared runtime library for WinLook's BGW process and the current WLDE desktop-in
   desktop-host replacement even when the original Explorer process stays alive.
 - Retries discovery every two seconds only while the Shell desktop is absent,
   belongs to a non-Explorer shell, or cannot be queried.
+- Starts two separate bounded STA workers after each verified Explorer-host
+  attachment: `DesktopNamespaceWorker` inventories the root Shell namespace,
+  while `DesktopViewWorker` independently captures read-only `DesktopViewSnapshot`
+  records (M0 ownership + M1 view mode, item count, and view-relative item
+  positions) and tracks `view_generation` changes (M2). Both refresh every 30
+  seconds and carry the host generation; namespace refresh also follows Desktop
+  filesystem change notifications. Stale-generation results are discarded.
+- Opens and verifies BGW's single-writer durable restoration journal
+  (`DesktopRestoreJournalStore`, `%LOCALAPPDATA%\WinLook\WLDE\desktop-restore-journal.v1.log`)
+  with exclusive Windows file sharing (`share_mode(0)`), CRC32 frame integrity,
+  `FlushFileBuffers` (`sync_all`) at every transaction boundary, torn-tail
+  recovery, and fail-closed non-tail validation (M3 + M6 fault-injection tests).
+- Provides the M4 `DesktopBridgeAdapter` trait (`capture`, `apply`, `inspect`,
+  `restore`) and `DesktopBridgeTransactionRunner` coordinator that enforce the
+  write-ahead `Prepared` → `Applying` → `Committed` / `Restoring` → `Restored`
+  / `Conflict` protocol against `DesktopRestoreJournalStore`. No live Shell
+  mutation adapter is registered yet.
+- Reports aggregate filesystem/virtual-item counts and view-snapshot totals
+  only; no Shell item names or filesystem paths are written to the BGW
+  diagnostic channel. PIDL-derived IDs are session-only and are not passed into
+  the persistent Group/layout store.
+- Each STA worker reports its own 20-second diagnostic timeout without
+  blocking BGW or the other worker. Neither thread is killed or replaced while
+  a Shell call may still be active.
 - Detects the current Windows release selector, exact build/UBR, edition,
   installation type, process/native architecture and interactive session
   through Traton's read-only target probe. Unknown metadata is reported as
@@ -75,12 +99,13 @@ trigger adapter must remain host-driven and platform-neutral.
 This is not the finished BGW runtime or the full Explorer Desktop Bridge. It
 does not register itself in Windows startup, expose Manager IPC or a stop
 command, provide a Manager-driven Group editing/save route, install a Shell
-COM extension or in-process hook, enumerate desktop PIDLs, suppress native
-icons, persist restoration journals, render wallpaper, display Groups or
-intercept context menus. Those operations remain gated on their dedicated
-capability and restoration implementations. The current local store can load
-and validate an existing Groups/layout snapshot, but it cannot receive edits
-from Manager until the authenticated IPC/configuration path is implemented.
+COM extension or in-process hook, suppress native icons, apply native desktop
+mutations through per-build M4 adapters, render wallpaper, display Groups or
+intercept context menus. Those operations remain gated on interactive M0/M1
+validation, M4 adapter ownership proofs, and full Windows fault-injection runs.
+The current local store can load and validate an existing Groups/layout
+snapshot, but it cannot receive edits from Manager until the authenticated
+IPC/configuration path is implemented.
 
 The shared runtime library is hosted by the independent `winlook-bgw` Cargo
 package under `rust/bgw/`. It is intentionally not a dependency of either
@@ -122,6 +147,41 @@ top-level file/directory-name changes, not ordinary content writes, and
 re-enumerates the full bounded snapshot after each signal; it does not rely
 on the notification to identify the changed item.
 
+
+## Read-only Shell namespace worker
+
+The BGW host loop owns a dedicated `DesktopNamespaceWorker` for root Shell
+namespace enumeration, separately from the icon-extraction worker and the
+live-view probe worker. It starts one STA thread, initializes COM before
+accepting work, and pumps its message queue between requests and while waiting
+for the result slot. Its request and result channels each have capacity one,
+so at most one namespace request is active. It uses the shared message-aware
+STA helper.
+
+BGW requests a snapshot when a verified Explorer host attaches, every 30
+seconds, and after a User/Public Desktop filesystem-change refresh. Each
+request carries the current host generation. If Explorer is replaced while a
+Shell call is running, BGW discards the old generation's result instead of
+treating it as the new desktop snapshot.
+
+The runtime reports only total entries, filesystem-backed entries, virtual
+folders, virtual items and skipped records. It does not log individual Shell
+names or paths. The snapshot is read-only and is dropped after aggregate
+reporting; the PIDL hashes are not persisted or used as Group member IDs.
+
+If a namespace provider takes more than 20 seconds, BGW reports the delay and
+continues its host-monitor loop. The namespace worker is not terminated or
+replaced: there is no safe way to kill a thread blocked inside an arbitrary
+Shell provider, and repeatedly spawning workers could leak unbounded threads.
+If the call eventually returns, its generation-tagged result is handled
+normally; otherwise namespace enumeration remains unavailable for this BGW
+instance. The independent Desktop-view worker has the same single-flight and
+timeout policy, so a blocked view probe cannot stall namespace enumeration.
+
+This is a root Shell namespace inventory, not an IFolderView snapshot. It does
+not yet observe the actual desktop view's filtered/visible entries, positions,
+ordering, selection or view state. It does not suppress icons, install hooks,
+render a presenter or enable Groups.
 
 ## Local Desktop Groups and layout state
 
@@ -235,3 +295,33 @@ not register startup, expose Manager IPC, suppress native icons or display
 Groups. `cargo test -p wl_bgw_runtime` checks portable store/runtime tests;
 the Explorer process and STA Shell path requires Windows CI/device validation.
 See the [shared library catalog](../README.md) before choosing a dependency.
+
+
+## Live Desktop view acquisition probe
+
+The BGW host loop owns a separate `DesktopViewWorker` for the live Desktop
+view probe. It is not combined with the root namespace worker: each has its
+own STA thread, one bounded request/result slot, host-generation tagging and
+20-second diagnostic timeout. Both use the shared message-aware STA helper.
+A blocked view probe therefore cannot block namespace enumeration, icon
+extraction or BGW's Explorer-monitor loop.
+
+- `probe_desktop_folder_view(&DesktopHostIdentity)` attempts to acquire
+  `SWC_DESKTOP` → `IShellBrowser` → active `IShellView` →
+  `IFolderView`. It compares the view HWND owner to BGW's exact Explorer
+  process identity and verifies the virtual Desktop folder PIDL. Only a small
+  owner-PID/locator-form result returns to the host loop.
+- `DesktopNamespaceWorker` independently calls
+  `enumerate_desktop_namespace_items()`. It returns bounded filesystem and
+  virtual-item records with session-only PIDL IDs. The two results are not
+  interchangeable.
+
+The view-probe result is logged as a path-free status. A failed view probe does
+not discard a successful namespace inventory. Neither worker is killed or
+replaced while a Shell call may still be blocked. No Explorer hook/injection,
+native icon suppression, Group presentation or Shell registration change is
+part of this probe.
+
+The feature is still experimental until the full interactive Windows build/UBR,
+Explorer/view-restart, Desktop-root, multiple-monitor and mixed-DPI test matrix
+passes. The M0 status remains partial; M1 and native presentation stay gated.

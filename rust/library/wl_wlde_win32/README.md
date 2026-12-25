@@ -76,6 +76,20 @@ reconciled before durable Group membership is restored. The portable Rust/C89 Gr
 host-ID agnostic; legacy C platform adapters need their own per-generation
 identity implementation.
 
+## Read-only Shell Desktop namespace snapshot
+
+enumerate_desktop_namespace_items() calls SHGetDesktopFolder to obtain the root Desktop IShellFolder, then calls EnumObjects for folder and non-folder children. Each child is inspected with GetAttributesOf and GetDisplayNameOf; filesystem-backed children may also expose an ephemeral parsing path. Virtual namespace records are represented separately as VirtualItem or VirtualFolder.
+
+The snapshot is deliberately bounded: at most 4,096 enumerated children, one single-level child PIDL per item (64 KiB maximum), 32,768 UTF-16 units per Shell name and 16 MiB of retained label/path text. Entries whose PIDL, attributes or display name cannot be validated are skipped and included in skipped_items(). The call uses a null owner window so a provider that needs user input must fail silently rather than display a prompt.
+
+Each id() is a SHA-256 digest of the current PIDL bytes. Treat it as session-only: Shell PIDL encodings are not durable file/profile identities and must never be persisted into Groups, templates or remote messages. Any filesystem_path() is also ephemeral and must not be logged or persisted.
+
+This enumerates direct children exposed by the root Shell namespace; it is not an IFolderView snapshot. It does not report the actual desktop view's current visible/filtered items, icon positions, ordering, selection, hidden-item policy or view state. It does not enumerate descendants. The existing filesystem inventory remains a separate path-free identity source for local Group state.
+
+The function initializes an STA COM apartment on its calling thread and balances CoUninitialize. Run it on a dedicated worker: Shell namespace providers can be slow or unresponsive. BGW uses one bounded STA worker, one request at a time, and does not block its Explorer-host monitor loop. A 20-second timeout is diagnostic only; the worker is not force-killed or replaced while a Shell call may still be active.
+
+The current adapter path is the modern Windows implementation. This snapshot is read-only: it does not hide or replace native icons, register Shell objects, intercept menus, display Groups, or change Explorer state.
+
 ## Explorer desktop-host discovery
 
 `discover_desktop_host()` identifies the process that owns the current
@@ -168,8 +182,10 @@ path argument, so paths over 259 UTF-16 code units (excluding the terminator)
 return `PathTooLong` rather than being passed through undocumented extended
 path behavior. Unsupported, inaccessible or missing icons return a typed
 error and leave Explorer's native desktop unchanged. This path-based
-first step does not cover virtual Shell namespace items or exact IFolderView
-membership; those need the dedicated PIDL/Shell-view bridge.
+icon extraction still does not operate on virtual namespace items or the
+actual IFolderView membership. The separate read-only namespace inventory
+below classifies root namespace items, but it does not provide live view state
+or render icons into the desktop.
 
 
 ## Reuse as a Windows platform adapter
@@ -192,6 +208,8 @@ Public API families:
 - `enumerate_desktop_items`, `watch_desktop_folders`,
   `DesktopInventoryItem`, `DesktopFolder`,
   `DesktopItemIdentityStability` and the fixed inventory limit.
+- `enumerate_desktop_namespace_items`, `DesktopNamespaceSnapshot`,
+  `DesktopNamespaceItem`, `DesktopNamespaceItemKind` and the namespace limits.
 - `discover_desktop_host`, `monitor_desktop_host`,
   `is_same_desktop_host`, `DesktopHostIdentity` and the process-monitor
   contract.
@@ -216,9 +234,63 @@ icons, replace Shell registrations, intercept menus or draw Group tiles.
 
 Non-Windows builds retain pure helper tests and return explicit
 `UnsupportedPlatform` errors for the Windows collection operations. Run
-`cargo test -p wl_wlde_win32`; the actual Win32 monitor, inventory, host
+`cargo test -p wl_wlde_win32`; the actual Win32 monitor, filesystem inventory, Shell namespace, host
 monitor and HICON smoke checks require Windows CI. See the [shared library
 catalog](../README.md) for dependency selection and the repository-wide gate.
+
+## Live Explorer Desktop view probe and M1 snapshot
+
+`probe_desktop_folder_view(&DesktopHostIdentity)` attempts to acquire the
+actual Desktop `IFolderView` from the registered `SWC_DESKTOP` Shell window.
+It resolves the active Shell view, checks that its HWND owner is the exact
+Explorer process instance supplied by BGW, and verifies that the view folder's
+`IPersistFolder2::GetCurFolder` PIDL matches the virtual `CSIDL_DESKTOP`
+PIDL. It tries the `CSIDL_DESKTOP` VARIANT and `VT_EMPTY` locator forms
+independently and reports which one succeeded.
+
+`snapshot_desktop_folder_view(&DesktopHostIdentity)` extends that read-only
+acquisition (M1) by reading `GetCurrentViewMode`, `ItemCount(SVGIO_ALLVIEW)`
+(bounded to 4,096 items), `Items(SVGIO_ALLVIEW, IID_IEnumIDList)`, and
+`GetItemPosition` into a path-free `DesktopViewSnapshot`. It verifies count
+stability before and after enumeration, wraps every returned PIDL in
+`OwnedPidl` immediately, and revalidates `is_same_desktop_host`. Coordinates are
+view-relative, not virtual-screen or monitor coordinates.
+
+The functions return only `DesktopViewProbe` / `DesktopViewSnapshot` without
+COM pointers, HWNDs, PIDLs, item names, or paths. They perform no selection,
+position, view-mode, icon or Shell registration changes. If the process
+identity, view HWND or Desktop-root check fails, they return an error instead of
+accepting an arbitrary Explorer folder.
+
+Call them from BGW's dedicated, message-aware STA worker.
+The separate `DesktopViewWorker` owns this acquisition path. Runtime acquisition
+and per-build compatibility still require an interactive Windows test;
+compiling the binding is not proof that a target build returns the expected
+live Desktop view.
+
+
+## Interactive Desktop view smoke test
+
+The Win32 adapter contains ignored, Windows-only smoke tests that exercise
+the actual registered Shell Desktop view in the current logon session. Run them
+from an ordinary terminal in a logged-on Explorer desktop session:
+
+```powershell
+cargo test -p wl_wlde_win32 interactive_desktop_ifolderview_probe_reacquires_stable_desktop -- --ignored --nocapture
+cargo test -p wl_wlde_win32 interactive_desktop_ifolderview_snapshot_reads_bounded_positions -- --ignored --nocapture
+```
+
+The tests perform read-only acquisitions, verify the view HWND owner
+matches the exact Explorer process identity, check that the Desktop-root
+verification succeeded, confirm that the same Explorer process instance
+remained current, and verify bounded item-index consistency. They do not hide
+or move icons, change view state, or mutate Explorer. Normal `cargo test` and
+CI skip these tests because unattended build runners are not a substitute for a
+logged-on interactive desktop.
+
+A pass is evidence for the tested machine/build only. Record the Windows
+edition, version/build/UBR, architecture, session type and returned locator
+form, then repeat the check across the supported compatibility matrix.
 
 ## Plan B: WinLook-owned Shell desktop view
 

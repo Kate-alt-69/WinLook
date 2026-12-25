@@ -49,10 +49,13 @@ The Group and context-menu APIs remain portable data/validation contracts;
 Groups remain unavailable until a platform adapter proves crash-safe restoration.
 The crate also does not decode wallpaper images/video, parse .wl.wp/.wl.i.wp
 packages, execute widgets, host Rainmeter plugins or run an in-app catalogue
-search/download client. It does expose the integrated Store provider
-directory and a safe hand-off adapter for an already-installed Wallpaper
-Engine. Interactive content is unavailable unless a future restricted host
-reports that capability. Groups remain disabled until the OS adapter proves
+search/download client. It exposes the integrated Store provider directory and explicit
+out-of-process hand-off adapters for installed Wallpaper Engine, Lively
+Wallpaper and Rainmeter. These adapters call documented external command
+interfaces; they do not embed the external runtimes, parse/execute every
+third-party package or load third-party plugin DLLs into BGW. Interactive
+content is unavailable unless a future restricted host reports that
+capability. Groups remain disabled until the OS adapter proves
 crash/disable/uninstall restoration.
 
 ## Game Mode profile resolver
@@ -187,6 +190,72 @@ The Rust core is intended for the modern Win10+ host. The matching
 C/library/wl_Lwlde contract is C89 and keeps caller-owned fixed storage.
 C89 syntax alone is not a statement of Windows 95/legacy OS support.
 
+## Per-monitor wallpaper presenter ownership
+
+MonitorPresentationMap is a portable, bounded selection contract. It stores
+exactly one wallpaper presenter per current monitor: native WLDE, an existing
+Wallpaper Engine instance, or an existing Lively instance. Assignments are
+validated against the latest MonitorTopology and replacement is transactional,
+so a stale monitor ID, duplicate assignment or incomplete map does not discard
+the last valid selection.
+
+This is not a process launcher or an acknowledgement that a wallpaper is
+actually visible. BGW/Manager still need an authenticated request/result path
+and must observe the external command result before switching active presenter
+state. A future presenter host must release the old monitor surface before the
+new one is allowed to present. Rainmeter remains a separate widget overlay,
+not an exclusive wallpaper presenter.
+
+MonitorPresentationMap::native_for(&topology) creates the conservative
+native-WLDE default. set_presenter() changes one monitor without altering
+the others.
+
+## External runtime integrations
+
+The Rust core now exposes explicit command adapters for existing external
+engines. Select the installed executable through a future Manager Browse
+workflow; the current validation checks file existence and the expected
+basename, not the executable's publisher signature.
+
+### Lively Wallpaper
+
+Use LivelyInstall with the official livelycu command utility where available,
+or the selected lively.exe / livelywpf.exe main executable. Lively must already
+be running. LivelyTarget accepts a project directory containing
+LivelyInfo.json, supported media files, or an HTML file. Executable app
+wallpapers are deliberately excluded.
+
+The API exposes set_wallpaper, close_wallpaper, set_playback, set_volume,
+seek_wallpaper (absolute or relative percentage), and set_property with an
+optional monitor index. Values are passed as separate process arguments, not
+as a shell command. A spawned CLI process is not proof that the external
+wallpaper has been accepted or presented.
+
+### Rainmeter
+
+Use RainmeterInstall with a selected Rainmeter.exe. RainmeterConfig validates
+a relative config name, and RainmeterIni validates a single .ini file name.
+The API exposes documented !ActivateConfig, !DeactivateConfig, !Refresh,
+!RefreshApp, !Show, !Hide, !Toggle and numeric !Move command builders and
+launch methods. Visibility and move commands target an explicitly named,
+currently loaded config; the API accepts integer coordinates (including
+negative coordinates for monitors left/above the primary display), not
+arbitrary bang strings, formulas or variables.
+
+RainmeterSkinPackage validates a selected .rmskin file without reading or
+extracting it. launch_skin_installer starts the installed SkinInstaller.exe
+with no undocumented arguments; the user then browses to and confirms the
+package in Rainmeter's own installer UI. WinLook does not silently install
+skins or custom plugins.
+
+These are Rust command hand-offs only. Manager/BGW IPC, command completion
+status, version detection, per-monitor engine ownership and full Rainmeter
+skin/plugin compatibility are separate follow-up work. The matching C89
+library does not yet expose process-launch adapters.
+
+See the external integration architecture at
+plan/architecture/wlde-integrations.md.
+
 ## Usage
 
 Use the same scene tick for every animated wallpaper/widget property. Do not
@@ -267,7 +336,7 @@ The main API families are geometry/topology (`Rect`, `Size`, `Monitor`,
 `ResourcePolicy`, `ResourceSample`), Game Mode resolution
 (`resolve_game_mode` and its policy/profile/signal types), virtual desktop
 Groups and normalized layouts, adaptive icon metadata/composition, and
-immutable Store provider / Wallpaper Engine hand-off metadata. The public
+immutable Store provider metadata, Wallpaper Engine hand-off, and the Lively/Rainmeter external command adapters. The public
 re-exports are declared in `src/lib.rs`; start there when selecting a smaller
 API subset.
 
@@ -376,3 +445,20 @@ but it cannot prove the caller actually flushed bytes to disk. CRC32 is an
 accidental-corruption check, not authentication. Adapter payloads must be
 minimal typed state; never place arbitrary paths, commands, pointers, handles,
 credentials, file contents or icon pixels in them.
+
+## Typed external-engine dispatch and presenter hand-off
+
+`wl_wlde` also exports `ExternalEngineCommand`, `ExternalEngineRequest`,
+`ExternalCommandDispatcher`, `ExternalEngineOutcome`, and
+`MonitorPresentationCoordinator` in `external_dispatch.rs`:
+
+- `ExternalEngineCommand` wraps only validated `LivelyInstall`, `RainmeterInstall`,
+  and `WallpaperEngineInstall` operations and constructs `std::process::Command`
+  argument arrays (never shell strings).
+- `ExternalCommandDispatcher::dispatch_with_timeout` spawns commands with a
+  bounded poll timeout, reports explicit exit-code / timeout / validation /
+  launch outcomes, and retains a bounded 64-entry dispatch history.
+- `MonitorPresentationCoordinator` tracks desired vs. confirmed per-monitor
+  presenters so `confirmed` only advances after an `Acknowledged` command
+  outcome.
+

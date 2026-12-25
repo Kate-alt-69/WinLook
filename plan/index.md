@@ -33,6 +33,7 @@ Read this index first when resuming work, then open only the relevant sections/f
 - Vector animation and SVG contract: [architecture/vector-animation.md](architecture/vector-animation.md)
 - CPUv/GPUv resource-governor architecture: [architecture/resource-governors.md](architecture/resource-governors.md)
 - WLDE: [architecture/wlde.md](architecture/wlde.md)
+- Explorer Desktop IFolderView acquisition (M0): [architecture/desktop-view-acquisition.md](architecture/desktop-view-acquisition.md)
 - WLDE Plan B — WinLook-owned ExplorerBrowser view host: [architecture/desktop-browser-hosting.md](architecture/desktop-browser-hosting.md)
 - WLT: [architecture/wlt.md](architecture/wlt.md)
 - WLOSDE / WLDM: [architecture/wlosde-wldm.md](architecture/wlosde-wldm.md)
@@ -66,6 +67,16 @@ Read this index first when resuming work, then open only the relevant sections/f
 - Local Group/layout persistence, identity-aware validation and BGW restore loading: [WLDE architecture](architecture/wlde.md) and [BGW runtime](../rust/library/wl_bgw_runtime/README.md).
 - Resource-governor contract: [CPUv/GPUv](architecture/resource-governors.md).
 - UI structure and selection rules: [Manager UI Architecture](architecture/ui-architecture.md).
+
+## Active WLDE bridge handoff — 2026-11-17
+
+- Active PR: [#13 — read-only Explorer Desktop bridge and external engine adapters](https://github.com/Kate-alt-69/WinLook/pull/13), branch `feat/wlde-shell-namespace-inventory`. The implementation parent reviewed for this checkpoint is `0083a4ee35e7d34a3c26606310818013d5e0df5b`; the branch is synchronized with `main` at `a3b258bd77c5b915547b527117c20ee3d4c0de8c`. Always verify the live PR head and checks before continuing.
+- Current implementation scope, status and dependency-ordered M0–M6 gates: [workspace memory](workspace.md).
+- Explorer acquisition evidence and manual validation procedure: [desktop-view-acquisition.md](architecture/desktop-view-acquisition.md). M0 remains PARTIAL until the interactive Windows probe and supported-build matrix pass.
+- External Lively/Rainmeter/Wallpaper Engine contract, capability matrix and follow-up: [wlde-integrations.md](architecture/wlde-integrations.md). Lively and Rainmeter have typed public-CLI adapters; authenticated Manager/BGW IPC, process completion acknowledgement, install/publisher/version discovery and runtime presenter arbitration are not implemented.
+- The current main branch also contains the approved `wl_translation` architecture direction: [wl-translation.md](architecture/wl-translation.md). The crate/parser are still planned, not implemented; do not claim PR #13 wires through it.
+- CI on the reviewed implementation parent: Security analysis, Documentation validation, Shared library verification, Windows 10 build, Windows 11 build, BGW build, and repeated build stress all succeeded. Dependency Review was skipped by its configured prerequisite path. A documentation-only sync triggers fresh checks on the resulting merge commit.
+- Agent attribution: every continuing agent records its own Chat Name, date, exact branch/head, PR and verification state in its checkpoint.
 
 ## Resume rules
 1. Re-read the current user request and current repository files. This index is navigation, not authority over new instructions.

@@ -605,6 +605,234 @@ notification before waiting again.
   `DesktopRestoreLedger::begin()`. The ledger no longer exposes a seven-argument
   begin call; public exports and copyable README examples were updated.
 
+## WLDE read-only Explorer desktop-view milestones — 2026-11-16
+
+**Chat Name:** GPT-6 — WinLook WLDE Bridge  
+**Repository:** Kate-alt-69/WinLook  
+**Branch:** feat/wlde-shell-namespace-inventory  
+**PR:** [#13 — WLDE: add read-only Shell Desktop namespace inventory](https://github.com/Kate-alt-69/WinLook/pull/13)  
+**Verified implementation head:** 8abc3b1eb118931cccb0e380345c0d273907ba29  
+**PR state at milestone checkpoint commit 5275e83:** open, draft, mergeable; 8 commits ahead of main, 0 behind. The PR may advance after this checkpoint; use the live PR page for the current head and checks.
+
+### Completed in this PR
+
+- Added bounded, read-only root Shell Desktop namespace enumeration in rust/library/wl_wlde_win32/src/desktop_namespace.rs using SHGetDesktopFolder, IShellFolder::EnumObjects, attributes and display/parsing names. It validates single-level child PIDLs and bounds item, PIDL, name and retained-text sizes.
+- Added DesktopNamespaceWorker in BGW with one bounded request/result slot, an STA COM apartment, Explorer-generation tagging and a 20-second diagnostic timeout. A blocked Shell call is not terminated or replaced.
+- Added the shared desktop_sta.rs helper: auto-reset wake event plus MsgWaitForMultipleObjects(QS_ALLINPUT) and message draining. Both the namespace worker and existing icon pipeline use this helper on Windows.
+- BGW refreshes on verified Explorer attachment, Desktop filesystem notifications and a 30-second fallback. Stale-generation results are discarded and a refresh is requested for the current generation.
+- PIDL hashes remain session-only diagnostics. No Shell item names/paths are logged or written into Group/layout state. Native desktop presentation remains unchanged.
+- Updated BGW/WLDE docs, architecture notes and the technical source ledger.
+
+### CI result — exact head 8abc3b1eb118931cccb0e380345c0d273907ba29
+
+All required CI checks completed successfully:
+
+- Rust workspace formatting, lint and tests.
+- C89 MSVC and C89 GCC with ASan/UBSan.
+- BGW background runtime build.
+- Windows 10 and Windows 11 application build/package.
+- Repeated Rust/C sanitizer verification.
+- Repeated Win10 and Win11 clean/incremental/final-clean package stress.
+- Documentation validation.
+- GitGuardian, full-history secret scan, and CodeQL for compiled languages and workflows/Python.
+
+Dependency Review itself was skipped by the configured workflow prerequisite path; do not report it as a completed dependency scan. The execution host did not run local Cargo commands; these results are from GitHub Actions for the exact head above.
+
+### Next milestones — dependency-ordered gates
+
+The root namespace inventory is **not** an IFolderView snapshot. It does not identify the view's current filtered/visible membership, item positions/order or selection. These milestones continue the Explorer Desktop Bridge without treating the current PR as a presenter.
+
+| Milestone | Status | Deliverable / acceptance gate |
+|---|---|---|
+| M0 — Discover the actual Desktop view | PARTIAL — BGW read-only probe implemented; interactive runtime validation pending | Verify both FindWindowSW locator forms, exact Explorer process generation, Desktop-root PIDL identity, COM lifetime/restart handling and the full supported-build VM matrix. |
+| M1 — Read-only IFolderView snapshot | PARTIAL — bounded `snapshot_desktop_folder_view` + `DesktopViewWorker` integration implemented; interactive Windows matrix pending | Bounded 4,096-item read-only snapshot (`GetCurrentViewMode`, `ItemCount`, `Items(IEnumIDList)`, `GetItemPosition`) implemented in `wl_wlde_win32::snapshot_desktop_folder_view` and wired into `DesktopViewWorker`. Interactive selection/DPI/coordinate validation across supported Windows builds remains open. |
+| M2 — View lifecycle and invalidation | PARTIAL | Host-generation tagging and `DesktopViewWorker` `view_generation` / signature-change tracking are wired; event-driven Shell view invalidation and interactive recreation tests remain open. |
+| M3 — Durable BGW restoration-journal writer | PARTIAL — `DesktopRestoreJournalStore` implemented; owner/DACL & Windows runtime fault tests pending | `wl_bgw_runtime::DesktopRestoreJournalStore` adds single-writer exclusive Windows file sharing (`share_mode(0)`), symlink rejection, CRC32 validation, `FlushFileBuffers` (`sync_all`) transaction boundaries, torn-tail recovery, and fail-closed corruption handling. Explicit owner/DACL inspection remains open. |
+| M4 — Per-generation adapter and ownership proof | PARTIAL — `DesktopBridgeAdapter` contract and `DesktopBridgeTransactionRunner` implemented; per-build native Shell adapters pending | `wl_bgw_runtime::DesktopBridgeAdapter` (`capture`, `apply`, `inspect`, `restore`) and `DesktopBridgeTransactionRunner` enforce the write-ahead protocol and external-change Conflict protection against `DesktopRestoreJournalStore`. Allowlisted per-build Windows Shell adapters remain open. |
+| M5 — Native presenter and virtual Group integration | BLOCKED BY M3/M4/M6 | Only after the journal, adapter ownership proof and crash tests pass: prototype bounded native presentation, Group proxies and context-menu routing. Keep Shell/file operations Shell-owned. Preserve original native items and fail open to the native-visible desktop on unsupported builds or bridge loss. No production icon suppression or presenter activation before the gates pass. |
+| M6 — Fault-injection and compatibility acceptance | PARTIAL — portable journal fault-injection tests added; native Windows fault/matrix tests pending | `restore_journal_store` tests cover byte-by-byte torn-tail recovery, mid-log checksum corruption, external-change Conflict preservation, idempotent replay, and symlink rejection. Full Windows crash/restart/uninstall and build-matrix tests remain open. |
+
+### Read-only API research anchors
+
+- Microsoft documents IFolderView::Items as returning an enumeration object based on the folder view's item collection. Its returned interface may be IEnumIDList, IDataObject or IShellItemArray, depending on the requested IID.
+- IFolderView::GetItemPosition returns an item's upper-left point in the folder view; coordinate semantics must be validated for the Desktop host, monitor topology and DPI before persistence/use.
+- IFolderView also exposes mutating operations (selection, positioning and view-mode setters). The first adapter is strictly read-only and must not call those setters.
+- These interface method documents do not specify how BGW obtains the correct live Explorer Desktop IFolderView instance. That acquisition path is M0 and must be separately researched/tested.
+
+Primary source links are in plan/references/SOURCES.md as WLDE-047 and WLDE-048. Restoration requirements remain in plan/architecture/restoration.md.
+
+### M0 findings — Desktop IFolderView acquisition research
+
+**Chat Name:** GPT-6 — WinLook WLDE Bridge  
+**Date:** 2026-11-16  
+**Repository:** Kate-alt-69/WinLook  
+**Branch:** research/wlde-desktop-view-acquisition (stacked on feat/wlde-shell-namespace-inventory)  
+**Base:** 5d43f360b9713516348425e595638eaffb2fbaca  
+**Status:** Research/design only; no runtime probe or VM test has run.
+
+- Identified the public Shell COM acquisition chain: CLSID_ShellWindows / IShellWindows::FindWindowSW(SWC_DESKTOP, SWFO_NEEDDISPATCH) → IServiceProvider::QueryService(SID_STopLevelBrowser, IID_IShellBrowser) → IShellBrowser::QueryActiveShellView → IShellView::QueryInterface(IID_IFolderView).
+- Use IOleWindow::GetWindow on the returned IShellView, then GetWindowThreadProcessId, to verify that the view window is owned by the exact Explorer PID/process-generation already tracked by BGW. Do not use generic Explorer-window enumeration, window-title heuristics, or private Progman/WorkerW class assumptions.
+- Query IFolderView::GetFolder(IID_IShellFolder) and inspect IPersistFolder2::GetCurFolder where supported as a secondary Desktop-root check. Keep the distinction between the virtual CSIDL_DESKTOP namespace root and the filesystem CSIDL_DESKTOPDIRECTORY path.
+- The documented FindWindowSW page describes pvarLoc as an absolute PIDL. Raymond Chen's sample passes a CSIDL_DESKTOP variant; the pinned CorralWindows experiment passes VT_EMPTY. The probe must compare the forms on target builds and record which one is valid; do not quietly pick one by assumption.
+- Keep all COM interfaces on the existing dedicated BGW STA worker and release them there. Reacquire after Explorer or view recreation; return bounded copied DTOs tagged with host/view generation. E_ACCESSDENIED, stale PID, a non-Desktop parent, or any ambiguous ownership leaves native presentation unchanged.
+- CorralWindows (MIT, source commit d548e36f8aa1031098166d2076513cc649d8c51f) independently demonstrates read-only SWC_DESKTOP/IFolderView enumeration and reports interactive Windows 10/11 observations, but multi-monitor and DPI behaviour remain unverified in its README.
+- M1 can later use ItemCount(SVGIO_ALLVIEW), Items(SVGIO_ALLVIEW, IID_IEnumIDList) and GetItemPosition. Treat enumerated PIDLs and view indices as transient; the returned POINT is a view-space upper-left point, not yet a persisted monitor coordinate. Detect inconsistent/count-changing reads and reject partial snapshots.
+- **M0 remains PARTIAL.** No interactive Windows VM/device tests were performed. Finish the Windows 10/11 build/UBR matrix, owner-PID and Desktop-root checks, restart/recreation tests, session transitions, empty/hidden icon cases, virtual namespace items, multiple monitors and mixed DPI before claiming M0 complete.
+
+Detailed design and acceptance criteria: [Desktop view acquisition](architecture/desktop-view-acquisition.md). Source references WLDE-049–055 are in [SOURCES.md](references/SOURCES.md).
+
+### Contributor / agent handoff convention
+
+Every agent continuing WinLook should identify the conversation/agent with its own **Chat Name** in the checkpoint it writes. Do not reuse another agent's label. Include the date, repository, branch, exact head SHA, PR/issue and verification state. This checkpoint's Chat Name is **GPT-6 — WinLook WLDE Bridge**. Read plan/index.md first, then only the relevant section in this file and its linked architecture/source documents. Treat current repository files and CI as authoritative over older workspace notes.
+
+
+## WLDE M0 implementation follow-up — 2026-11-17
+
+**Chat Name:** GPT-6 — WinLook WLDE Bridge  
+**Repository:** Kate-alt-69/WinLook  
+**Active PR:** [#13 — Shell Desktop inventory and IFolderView acquisition](https://github.com/Kate-alt-69/WinLook/pull/13)  
+**Branch:** feat/wlde-shell-namespace-inventory
+
+- Added \`rust/library/wl_wlde_win32/src/desktop_view.rs\`, a read-only COM probe that locates the registered Desktop Shell window, obtains its active \`IShellView\` and \`IFolderView\`, verifies the view HWND's owning PID against BGW's expected \`DesktopHostIdentity\`, and verifies the folder PIDL against the virtual Desktop root.
+- The probe tests the \`CSIDL_DESKTOP\` and \`VT_EMPTY\` locator representations independently. It returns the representation that succeeded so actual OS behaviour can be recorded rather than inferred.
+- BGW now runs the live IFolderView probe through a separate DesktopViewWorker STA, independent of the root DesktopNamespaceWorker. Each worker is single-flight, message-aware, generation-tagged and reports its own timeout; a blocked view call cannot stall namespace inventory. A failed view probe does not discard a successful namespace snapshot.
+- Returned view data is deliberately minimal and path-free. No COM interface pointer, HWND, PIDL, icon name or filesystem path is handed to BGW from the probe. No Explorer hook, injection, mutation or icon suppression is performed.
+- Added an ignored Windows-only smoke test, `interactive_desktop_ifolderview_probe_reacquires_stable_desktop`, for a logged-on Explorer session. Run it explicitly with `cargo test -p wl_wlde_win32 interactive_desktop_ifolderview_probe_reacquires_stable_desktop -- --ignored --nocapture`; it performs three read-only acquisitions and checks the HWND owner against the exact Explorer process identity. Ordinary CI compiles but skips it.
+- **Verification boundary:** GitHub Actions validates compilation/builds, but no live interactive Windows VM/device probe has run in this session. M0 stays partial until the manual smoke test and the required per-build/UBR, host/view-restart, Desktop-root and DPI/multi-monitor matrix are completed.
+- Binary PIDL equality through \`ILIsEqual\` may reject a semantically equivalent but differently encoded PIDL. That is intentionally fail-closed; a future fallback comparison must itself be verified before loosening this check.
+
+Detailed design: [desktop-view-acquisition.md](architecture/desktop-view-acquisition.md). Evidence: WLDE-049–063 in [SOURCES.md](references/SOURCES.md).
+
+
+### M0 follow-up — COM VARIANT ABI correction (2026-11-17)
+
+A final x64 ABI review caught that the original manual VARIANT union was undersized. The probe now reserves two pointer-sized words for the native BRECORD-capable union and asserts a total VARIANT size of 24 bytes on x64 and 16 bytes on x86. This is required even though only VT_EMPTY and VT_I4 are passed. The corrected binding is on this PR branch; Windows CI must re-verify it. Evidence: WLDE-064.
+
+
+### M0 vtable offsets checked against the Windows SDK — 2026-11-17
+
+The manual COM probe's absolute slots are now documented with upstream IDL evidence (WLDE-065): FindWindowSW=15, QueryService=3, QueryActiveShellView=15, IShellView::GetWindow=3, IFolderView::GetFolder=5, and IPersistFolder2::GetCurFolder=5. Keep named slot constants and regression tests for both slot-15 methods. The Microsoft Node.js Tools sample independently models the IShellBrowser method order with twelve vtable gaps before QueryActiveShellView.
+
+
+## WLDE external runtime integrations — 2026-11-17
+
+**Chat Name:** GPT-6 — WinLook WLDE Bridge  
+**Repository:** Kate-alt-69/WinLook  
+**Branch:** feat/wlde-shell-namespace-inventory  
+**PR:** https://github.com/Kate-alt-69/WinLook/pull/13  
+**Parent head inspected:** fee5042a911adf0b8470339702d0e57cdff2a12a  
+**Status:** implementation and docs staged; CI for this exact integration patch has not yet run.
+
+### Open-source implementation research
+
+- Lively Wallpaper: inspected public CLI docs and pinned source 25a0a5f4ed1988ff42117d3a17feb321062237fe. Lively has a public command utility (livelycu), commands for setwp/closewp/playback/volume/properties, and separate player implementations selected by a Core-side factory (WebView2/Cef, MPV, VLC, WMF). Its repository is GPL-3.
+- Rainmeter: inspected official docs and pinned source 96ec0b343e1c576580ca9d2d3eac7f13503bce3c. Its public command-line bangs include ActivateConfig/DeactivateConfig/Refresh/RefreshApp. Skin packages use the official SkinInstaller. Rainmeter plugins are native DLLs with lifecycle/update callbacks loaded by the Rainmeter host, not passive assets. Its core is GPL-2.
+- CorralWindows remains the MIT read-only implementation reference for the Desktop IFolderView acquisition pattern (WLDE-055). It is not reused as a source drop.
+- Reuse principle: integrate external applications through documented, typed, out-of-process interfaces. Do not embed GPL source, call private IPC, or load their plugin DLLs into BGW.
+
+### Implementation added
+
+- rust/library/wl_wlde/src/lively.rs: validates selected Lively executable and project/media/web target; excludes executable wallpapers; constructs separate argv for setwp, closewp, playback, volume and named properties. Lively must already be running.
+- rust/library/wl_wlde/src/rainmeter.rs: validates Rainmeter executable, config and INI names; constructs typed documented bangs; validates .rmskin without unpacking; launches the installed SkinInstaller UI without undocumented arguments so the user selects/confirms the package.
+- rust/library/wl_wlde/src/lib.rs: public Rust exports.
+- rust/library/wl_wlde/README.md: API and boundary docs.
+- plan/architecture/wlde-integrations.md: integration architecture/capability matrix, licensing boundary, safety rules and follow-up.
+- plan/architecture/wlde.md, plan/index.md, plan/references/SOURCES.md: architecture/navigation/evidence updates WLDE-066–073.
+
+### Deliberate limits
+
+- These are Rust command adapters only; Manager/BGW authenticated IPC wiring, command-exit/status observation, install/publisher/version detection and per-monitor external-vs-native presentation arbitration remain follow-up work.
+- No private Lively named-pipe gRPC is used.
+- No Rainmeter skin parser, plugin loader or third-party DLL injection is included.
+- No .rmskin is unpacked or installed silently.
+- No executable wallpaper is accepted by the Lively adapter.
+- The executable validators check file path/basename only, not publisher signature.
+- The official Rainmeter 5.0 compatibility floor is recorded as 64-bit Windows 10 1903+ or Windows 11; installed version detection is not implemented.
+
+### Verification required
+
+CI must check rustfmt, Clippy, Rust tests (including adapter argument-validation tests), Win10/Win11 build, BGW build and security analysis. This authoring environment has GitHub repository write tools but no local Rust toolchain; do not claim local cargo test/build. The current M0 IFolderView work is kept intact; its own ABI, vtable offsets and live-session validation remain separate acceptance gates.
+
+### Next steps
+
+1. Commit adapters/docs on top of the live parent after re-checking the branch head.
+2. Read exact CI logs and fix compile/lint/format failures.
+3. Add authenticated Manager/BGW command requests and result/exit-code tracking.
+4. Add install/version discovery and per-monitor presentation ownership.
+5. Keep M0 read-only and incomplete until interactive Windows build/UBR, restart, Desktop-root, DPI and multi-monitor checks pass.
+
+### Lively command-surface follow-up — 2026-11-17
+
+The public Lively command reference also documents seekwp (absolute/relative percentage and optional monitor) and monitor-scoped setprop. WLDE now exposes a typed LivelySeekPosition::Absolute/Relative request with 0–100 / -100–100 bounds, plus set_property_on_monitor. Command builders keep monitor/value arguments separate. This extension is prepared on top of the current PR branch; CI for its exact commit must verify Rust formatting, Clippy and tests. Lively screenshot capture and other app lifecycle controls remain deferred.
+
+### Rainmeter release-note refresh — 2026-11-17
+
+Current release data: 4.5.28 is latest stable 4.5 (October 12, 2026); 5.0.0 RC2 is prerelease (November 16, 2026). Rainmeter 5.0 change notes require 64-bit Windows 10 1903+ or Windows 11. The public 4.5.28 OS summary conflicts with the older version-history note around 4.5.27 legacy/32-bit support, so do not add automatic version gating until the installer matrix is directly verified. Evidence WLDE-074/075.
+
+### Per-monitor wallpaper presenter ownership — 2026-11-17
+
+- Added rust/library/wl_wlde/src/presentation.rs and public exports for WallpaperPresenter, MonitorPresentationAssignment, MonitorPresentationMap and PresentationMapError.
+- The map requires exactly one assignment for each monitor in the supplied current MonitorTopology; it is bounded by the existing 16-monitor cap and 63-byte monitor-ID contract.
+- Assignments can mix NativeWlde, WallpaperEngine and Lively across monitors. Replacing an incomplete, duplicate or stale/unknown map leaves the previous valid map untouched. A one-monitor update does not alter other monitors.
+- Rainmeter is intentionally excluded from exclusive wallpaper ownership because its skins are a separate overlay. Overlay z-order/input policy remains future work.
+- This is a portable configuration contract only. It does not launch/stop a process, verify that a command completed, or confirm visible presentation. Do not mark a new owner runtime-active until Manager/BGW command acknowledgement and presenter state observation exist.
+- Tests cover native defaults, mixed multi-monitor ownership, unknown/duplicate assignments, transactional failure and single-monitor updates. CI for the exact commit must still confirm formatting, Clippy and test results.
+
+### Rainmeter widget-overlay command follow-up — 2026-11-17
+
+**Chat Name:** GPT-6 — WinLook WLDE Bridge
+
+- Upstream evidence WLDE-076 confirms command-line bangs require the config argument even where an in-skin bang parameter is optional; documented !Show/!Hide/!Toggle and !Move are available.
+- Added RainmeterVisibility with Show, Hide and Toggle, plus RainmeterInstall command builders/launch methods for a named, currently loaded config.
+- Added command_move_config / move_config with integer X/Y only. Negative values are retained for monitors positioned left/above the primary display. Arbitrary bang strings, formula values and variable expansion are deliberately not exposed.
+- Tests verify exact, separately passed command arguments for visibility and move actions. CI for the exact commit must verify formatting, Clippy, and Rust tests.
+- Rainmeter remains a widget overlay separate from exclusive wallpaper presenter ownership. Automatic skin discovery, config availability acknowledgement, z-order/input arbitration and version/architecture compatibility remain unimplemented.
+
+
+## WLDE PR #13 integration checkpoint — 2026-11-17
+
+**Chat Name:** GPT-6 — WinLook PR13 Defuse  
+**Repository:** Kate-alt-69/WinLook  
+**Branch:** feat/wlde-shell-namespace-inventory  
+**PR:** [#13 — read-only Explorer Desktop bridge and external engine adapters](https://github.com/Kate-alt-69/WinLook/pull/13)  
+**Implementation parent reviewed:** 0083a4ee35e7d34a3c26606310818013d5e0df5b  
+**Main synchronized:** a3b258bd77c5b915547b527117c20ee3d4c0de8c
+
+### Delivered in the reviewed implementation
+
+- The Shell namespace inventory and live Explorer Desktop `IFolderView` acquisition remain read-only, bounded and generation-scoped. The view probe verifies the current Explorer owner and virtual Desktop namespace root on a dedicated STA worker. It does not enumerate M1 view membership/positions/selection and does not mutate Explorer.
+- The portable `wl_wlde` crate exposes typed external-process adapters for Lively and Rainmeter. Lively supports selected project/media/HTML targets, wallpaper set/close, playback, volume, bounded seek and validated monitor-scoped properties. Rainmeter supports documented config actions, refresh, visibility and integer-coordinate move commands, plus the official SkinInstaller hand-off for selected `.rmskin` packages.
+- The per-monitor `MonitorPresentationMap` validates one presenter per current monitor and supports mixed native/Wallpaper Engine/Lively assignments. It is a configuration contract only; it does not apply or observe runtime ownership. Rainmeter stays a separate widget overlay.
+- The branch now also carries the current `wl_translation` planning documents from `main`. The translation crate and XML parser remain planned, not implemented, and are not a dependency of the code in this PR.
+
+### Verification — exact implementation parent 0083a4ee35e7d34a3c26606310818013d5e0df5b
+
+All seven GitHub Actions runs attached to that commit completed successfully:
+- Security analysis.
+- Documentation validation.
+- Shared library verification.
+- Windows 10 application build.
+- Windows 11 application build.
+- BGW background runtime build.
+- Repeated build stress test.
+
+Dependency Review was skipped by the configured workflow prerequisite path. No local Cargo run or interactive Windows VM/device probe was performed in this authoring session. The main-sync commit is documentation/planning only and must receive its own fresh CI run.
+
+### Remaining gates — do not mark as complete
+
+- **M0 PARTIAL:** run the ignored `interactive_desktop_ifolderview_probe_reacquires_stable_desktop` smoke test in an interactive Explorer session, then complete the exact supported Windows build/UBR, restart/recreation, session, empty/hidden/virtual-item, multi-monitor and mixed-DPI matrix.
+- **M1 NOT STARTED:** bounded read-only `IFolderView` snapshot, membership/order/position and safe coordinate semantics.
+- **M2 PARTIAL:** add view recreation/change invalidation and re-acquisition; existing Explorer process-generation handling is not full view lifecycle tracking.
+- **M3 PARTIAL:** implement the BGW single-writer durable restoration journal with ACL/owner validation, locking, append/checksum/flush boundaries and fail-closed recovery. The portable codec is not this writer.
+- **M4 NOT STARTED:** per-build allowlisted adapter capabilities and capture/apply/inspect/ownership/verify/restore proof.
+- **M5 BLOCKED by M3/M4/M6:** no icon suppression, Group proxy presentation, Explorer hooks or native presenter activation.
+- **M6 NOT STARTED:** crash/restart/upgrade/uninstall and external-state fault injection across supported builds.
+- External-engine product wiring is still a separate stage: authenticated Manager/BGW IPC and typed request dispatch, process exit/acknowledgement and runtime state observation, executable publisher/install/version discovery, and safe per-monitor presenter hand-off are not implemented. Do not replace this with generic shell execution or private Lively/Rainmeter protocols.
+
+### Upstream command-contract refresh
+
+The current official Lively command reference confirms the selected executable/command-utility model and the typed command families used here; the current Rainmeter bangs reference confirms that command-line bang invocations require explicit config arguments and documents the integer X/Y/config `!Move` form. Source ledger entries WLDE-066, WLDE-069, WLDE-075 and WLDE-076 track these boundaries.
+
 ## WLDE Plan B — WinLook-owned ExplorerBrowser host — 2026-11-19
 
 - Replaced the live-Explorer IShellWindows::FindWindowSW(SWC_DESKTOP) acquisition route as the primary WLDE view-host direction with a documented IExplorerBrowser control embedded in a WinLook-owned native parent HWND.

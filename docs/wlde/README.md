@@ -78,6 +78,21 @@ startup registration, authenticated Manager IPC, configuration persistence,
 Shell extension/hook installation, icon suppression/restoration, Group
 presentation and wallpaper rendering remain unimplemented.
 
+## Read-only Shell namespace inventory
+
+The modern Win32 adapter and BGW runtime now perform a bounded read-only
+enumeration of direct children exposed by the root Desktop IShellFolder. This
+supplements the filesystem-only User/Public Desktop inventory with virtual
+namespace records and filesystem-backed Shell items. BGW performs the calls on
+one isolated STA worker using the shared BGW message-aware STA helper and
+reports aggregate counts without logging item names or paths.
+
+PIDL-derived IDs are session-only and are not written into Group/layout
+persistence. The snapshot is not the actual IFolderView desktop view: item
+visibility/filtering, positions, order, selection, and view state remain
+unimplemented. Native icon replacement, Shell hooks, Group presentation and
+crash-safe restoration remain disabled.
+
 ## Manager UI coverage
 
 The shared Manager navigation now includes a dedicated destination for each
@@ -98,8 +113,8 @@ The UI reports the current boundary honestly: the Store provider actions and
 Wallpaper Engine hand-off are available; the monitor snapshot, resource
 policy, Game Mode resolver, virtual Group model and adaptive app-icon bitmap compositor exist.
 Windows telemetry, foreground/fullscreen detection, profile persistence, local
-library import, native wallpaper rendering, icon extraction/drawing, live
-desktop inventory, custom right-click presentation, widget execution and
+library import, native wallpaper rendering, live desktop-view membership,
+icon replacement/drawing into the desktop, custom right-click presentation, widget execution and
 Rainmeter runtime are not connected. Desktop Groups remain visibly disabled
 until crash-safe Shell restoration is proven.
 
@@ -364,3 +379,28 @@ This is artwork acquisition only. It does not hide native Explorer icons,
 replace Shell registrations, draw Group tiles or turn on presentation. The
 separate crash-safe restoration journal remains mandatory. Microsoft COM
 requirements are in WLDE-035 of plan/references/SOURCES.md.
+
+
+## M0–M3: live Explorer Desktop view acquisition, snapshot, and durable journal
+
+The Win32 adapter contains read-only probe and snapshot paths for the live
+Desktop view (`probe_desktop_folder_view` for M0 and `snapshot_desktop_folder_view`
+for M1). It asks the registered Shell Windows collection for `SWC_DESKTOP`,
+resolves the active `IShellView` and requires `IFolderView`, validates the view
+HWND against BGW's exact Explorer process generation and virtual Desktop root
+PIDL, and captures a bounded (4,096-item) view-mode and view-relative item
+position snapshot without mutating Explorer state.
+
+BGW's bounded STA `DesktopViewWorker` runs that snapshot alongside the
+separate root namespace inventory and tracks `view_generation` changes (M2).
+BGW also opens and verifies the single-writer durable restoration journal
+(`wl_bgw_runtime::DesktopRestoreJournalStore`, M3) with exclusive file sharing,
+`FlushFileBuffers` (`sync_all`) transaction boundaries, torn-tail recovery, and
+fail-closed corruption handling. It does not change Explorer presentation or pass
+COM pointers, HWNDs, PIDLs, item names or paths into persistent state.
+
+**Remaining gates:** interactive Windows validation of M0/M1 across the
+supported build/UBR and mixed-DPI/multi-monitor matrix, M4 per-build adapter
+ownership proofs, and M6 end-to-end crash/fault-injection on Windows still gate
+M5 native icon suppression and Group presentation.
+

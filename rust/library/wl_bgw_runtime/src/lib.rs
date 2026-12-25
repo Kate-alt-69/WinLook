@@ -11,23 +11,38 @@ use std::thread;
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 
+mod bridge_transaction;
 #[cfg(any(windows, test))]
 #[allow(dead_code)]
 mod desktop_icon_pipeline;
+#[cfg(windows)]
+mod desktop_namespace_worker;
+#[cfg(windows)]
+mod desktop_sta;
 mod desktop_store;
+#[cfg(windows)]
+mod desktop_view_worker;
 #[cfg(any(windows, test))]
 mod event_router;
 mod native_event_pump;
+mod restore_journal_store;
+pub use bridge_transaction::{
+    AdapterCapturedState, AdapterObservedState, BridgeTransactionError, BridgeTransactionOutcome,
+    DesktopBridgeAdapter, DesktopBridgeTransactionRunner,
+};
 pub use desktop_store::{
     DesktopItemIdentityRecord, DesktopStateSnapshot, DesktopStateStore, DesktopStateStoreError,
 };
+pub use restore_journal_store::{DesktopRestoreJournalStore, RestoreJournalStoreError};
 
 #[cfg(windows)]
 use desktop_icon_pipeline::{DesktopIconContext, DesktopIconPipeline};
 #[cfg(windows)]
-use event_router::{
-    EventKindFilter, EventMailbox, EventRouter, DEFAULT_EVENT_MAILBOX_CAPACITY,
-};
+use desktop_namespace_worker::{DesktopNamespaceWorker, DesktopNamespaceWorkerPoll};
+#[cfg(windows)]
+use desktop_view_worker::{DesktopViewWorker, DesktopViewWorkerPoll};
+#[cfg(windows)]
+use event_router::{EventKindFilter, EventMailbox, EventRouter, DEFAULT_EVENT_MAILBOX_CAPACITY};
 #[cfg(windows)]
 use native_event_pump::NativeEventPump;
 #[cfg(windows)]
@@ -38,7 +53,7 @@ use wl_wlde::DesktopItemKind;
 use wl_wlde_win32::{
     enumerate_desktop_items, enumerate_monitors, is_same_desktop_host, monitor_desktop_host,
     watch_desktop_folders, DesktopFolder, DesktopInventoryItem, DesktopInventoryWaitResult,
-    DesktopInventoryWakeSignal,
+    DesktopInventoryWakeSignal, DesktopNamespaceItemKind, DesktopViewSnapshot,
 };
 
 #[cfg(windows)]
@@ -58,6 +73,8 @@ fn load_desktop_state(
 const DESKTOP_HOST_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(windows)]
 const DESKTOP_ICON_POLL_INTERVAL: Duration = Duration::from_millis(250);
+#[cfg(windows)]
+const DESKTOP_NAMESPACE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 const SHELL_UNAVAILABLE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -320,6 +337,23 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
     let mut last_native_event_report = Instant::now();
 
     let mut waiting_for_shell_logged = false;
+    let _restore_journal_store = match DesktopRestoreJournalStore::open_for_current_user() {
+        Ok(store) => {
+            let unresolved = store.unresolved_transactions().len();
+            report_status(&format!(
+                "WLDE durable restoration journal verified ({} record(s), {} unresolved); native desktop remains unchanged",
+                store.ledger().records().len(),
+                unresolved
+            ));
+            Some(store)
+        }
+        Err(error) => {
+            report_status(&format!(
+                "WLDE durable restoration journal unavailable or corrupt; native mutations remain disabled: {error}"
+            ));
+            None
+        }
+    };
     let desktop_state_store = match DesktopStateStore::for_current_user() {
         Ok(store) => Some(store),
         Err(error) => {
@@ -339,6 +373,25 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             None
         }
     };
+    let mut desktop_namespace_worker = match DesktopNamespaceWorker::new() {
+        Ok(worker) => Some(worker),
+        Err(error) => {
+            report_status(&format!(
+                "WLDE Shell Desktop worker unavailable; virtual Desktop items and live view status will be unavailable: {error}"
+            ));
+            None
+        }
+    };
+    let mut desktop_view_worker = match DesktopViewWorker::new() {
+        Ok(worker) => Some(worker),
+        Err(error) => {
+            report_status(&format!(
+                "WLDE live Desktop view probe worker unavailable; native presentation remains unchanged: {error}"
+            ));
+            None
+        }
+    };
+    let mut host_generation = 0u64;
 
     loop {
         poll_native_window_events(
@@ -347,7 +400,11 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             windows_target.as_ref(),
             &event_clock,
             &mut traton_events,
+            &mut event_router,
+            &diagnostic_receiver,
             &mut native_window_event_batches,
+            &mut native_event_full_mailboxes,
+            &mut native_event_disconnected_subscribers,
             &mut last_native_event_report,
         );
         let monitor = match monitor_desktop_host() {
@@ -376,7 +433,11 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                     windows_target.as_ref(),
                     &event_clock,
                     &mut traton_events,
+                    &mut event_router,
+                    &diagnostic_receiver,
                     &mut native_window_event_batches,
+                    &mut native_event_full_mailboxes,
+                    &mut native_event_disconnected_subscribers,
                     &mut last_native_event_report,
                 );
                 continue;
@@ -385,6 +446,18 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
 
         waiting_for_shell_logged = false;
         let identity = monitor.identity().clone();
+        host_generation = host_generation.wrapping_add(1).max(1);
+        let current_host_generation = host_generation;
+        if let Some(worker) = desktop_namespace_worker.as_mut() {
+            if worker.request_refresh(current_host_generation) {
+                report_status("WLDE queued a read-only Shell Desktop namespace snapshot");
+            }
+        }
+        if let Some(worker) = desktop_view_worker.as_mut() {
+            if worker.request_probe(current_host_generation, identity.clone()) {
+                report_status("WLDE queued a read-only live Desktop view probe");
+            }
+        }
         report_status(&format!(
             "WLDE desktop host attached: explorer.exe pid={} session={} created={} image={}",
             identity.process_id(),
@@ -532,6 +605,8 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
             }
         };
         let mut last_fallback_inventory_refresh = Instant::now();
+        let mut last_namespace_refresh = Instant::now();
+        let mut last_view_probe_refresh = Instant::now();
 
         loop {
             poll_native_window_events(
@@ -566,10 +641,147 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                 }
             }
 
+            if let Some(worker) = desktop_namespace_worker.as_mut() {
+                while let Some(update) = worker.poll() {
+                    match update {
+                        DesktopNamespaceWorkerPoll::Ready {
+                            generation,
+                            snapshot,
+                        } if generation == current_host_generation => {
+                            let filesystem_items = snapshot
+                                .items()
+                                .iter()
+                                .filter(|item| item.is_filesystem_backed())
+                                .count();
+                            let virtual_folders = snapshot
+                                .items()
+                                .iter()
+                                .filter(|item| {
+                                    item.kind() == DesktopNamespaceItemKind::VirtualFolder
+                                })
+                                .count();
+                            let virtual_items = snapshot
+                                .items()
+                                .iter()
+                                .filter(|item| item.kind() == DesktopNamespaceItemKind::VirtualItem)
+                                .count();
+                            report_status(&format!(
+                                "WLDE Shell namespace snapshot ready: {} entries (filesystem={} virtual-folders={} virtual-items={} skipped={}); PIDL identities are session-only",
+                                snapshot.len(),
+                                filesystem_items,
+                                virtual_folders,
+                                virtual_items,
+                                snapshot.skipped_items()
+                            ));
+                        }
+                        DesktopNamespaceWorkerPoll::Ready { .. } => {
+                            report_status(
+                                "WLDE discarded a stale Shell namespace snapshot after Explorer host replacement"
+                            );
+                            if worker.request_refresh(current_host_generation) {
+                                last_namespace_refresh = Instant::now();
+                            }
+                        }
+                        DesktopNamespaceWorkerPoll::Failed {
+                            generation,
+                            message,
+                        } if generation == current_host_generation => {
+                            report_status(&format!(
+                                "WLDE Shell namespace snapshot failed; native desktop presentation remains unchanged: {message}"
+                            ));
+                        }
+                        DesktopNamespaceWorkerPoll::Failed { .. } => {
+                            report_status(
+                                "WLDE discarded an error from a previous Explorer host session",
+                            );
+                            if worker.request_refresh(current_host_generation) {
+                                last_namespace_refresh = Instant::now();
+                            }
+                        }
+                        DesktopNamespaceWorkerPoll::TimedOut { generation }
+                            if generation == current_host_generation =>
+                        {
+                            report_status(
+                                "WLDE Shell namespace enumeration exceeded 20 seconds; BGW remains responsive and will not spawn a replacement worker"
+                            );
+                        }
+                        DesktopNamespaceWorkerPoll::TimedOut { .. } => {
+                            report_status(
+                                "WLDE previous Shell namespace request timed out after Explorer host replacement"
+                            );
+                        }
+                    }
+                }
+
+                if last_namespace_refresh.elapsed() >= DESKTOP_NAMESPACE_REFRESH_INTERVAL
+                    && worker.request_refresh(current_host_generation)
+                {
+                    last_namespace_refresh = Instant::now();
+                }
+            }
+
+            if let Some(worker) = desktop_view_worker.as_mut() {
+                while let Some(update) = worker.poll() {
+                    match update {
+                        DesktopViewWorkerPoll::Ready {
+                            generation,
+                            view_generation,
+                            view_changed,
+                            snapshot,
+                        } if generation == current_host_generation => {
+                            report_desktop_view_snapshot(Ok((
+                                view_generation,
+                                view_changed,
+                                snapshot,
+                            )));
+                        }
+                        DesktopViewWorkerPoll::Ready { .. } => {
+                            report_status(
+                                "WLDE discarded a stale Desktop view probe after Explorer host replacement"
+                            );
+                            let _ = worker.request_probe(current_host_generation, identity.clone());
+                        }
+                        DesktopViewWorkerPoll::Failed {
+                            generation,
+                            message,
+                        } if generation == current_host_generation => {
+                            report_desktop_view_snapshot(Err(message));
+                        }
+                        DesktopViewWorkerPoll::Failed { .. } => {
+                            report_status(
+                                "WLDE discarded a Desktop view probe error from a previous Explorer host session"
+                            );
+                            let _ = worker.request_probe(current_host_generation, identity.clone());
+                        }
+                        DesktopViewWorkerPoll::TimedOut { generation }
+                            if generation == current_host_generation =>
+                        {
+                            report_status(
+                                "WLDE live Desktop view probe exceeded 20 seconds; BGW and the independent namespace worker remain responsive"
+                            );
+                        }
+                        DesktopViewWorkerPoll::TimedOut { .. } => {
+                            report_status(
+                                "WLDE previous Explorer Desktop view probe timed out; the worker remains single-flight and will not be replaced"
+                            );
+                        }
+                    }
+                }
+
+                if last_view_probe_refresh.elapsed() >= DESKTOP_NAMESPACE_REFRESH_INTERVAL
+                    && worker.request_probe(current_host_generation, identity.clone())
+                {
+                    last_view_probe_refresh = Instant::now();
+                }
+            }
+
             let icon_work_pending = desktop_icon_pipeline
                 .as_ref()
                 .is_some_and(DesktopIconPipeline::has_pending_work);
-            let wait_interval = if icon_work_pending {
+            let view_work_pending = desktop_view_worker
+                .as_ref()
+                .is_some_and(DesktopViewWorker::has_pending_work);
+            let wait_interval = if icon_work_pending || view_work_pending {
                 DESKTOP_ICON_POLL_INTERVAL
             } else {
                 DESKTOP_HOST_RECHECK_INTERVAL
@@ -708,6 +920,16 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
                         _restored_desktop_state = desktop_state_store.as_ref().and_then(|store| {
                             load_committed_desktop_state(store, &desktop_inventory)
                         });
+                        if let Some(worker) = desktop_namespace_worker.as_mut() {
+                            if worker.request_refresh(current_host_generation) {
+                                last_namespace_refresh = Instant::now();
+                            }
+                        }
+                        if let Some(worker) = desktop_view_worker.as_mut() {
+                            if worker.request_probe(current_host_generation, identity.clone()) {
+                                last_view_probe_refresh = Instant::now();
+                            }
+                        }
                         if let Some(pipeline) = desktop_icon_pipeline.as_mut() {
                             pipeline.invalidate_path_fallbacks();
                             let queued = pipeline.request_missing(&desktop_inventory);
@@ -727,6 +949,37 @@ fn run_windows() -> Result<(), BgwRuntimeError> {
         // Dropping the inventory releases its ephemeral path map; dropping the
         // monitor closes the process handle before the next host probe.
         drop(desktop_inventory);
+    }
+}
+
+#[cfg(windows)]
+fn report_desktop_view_snapshot(result: Result<(u64, bool, DesktopViewSnapshot), String>) {
+    match result {
+        Ok((view_generation, view_changed, snapshot)) => {
+            let probe = snapshot.probe();
+            let view_mode = snapshot
+                .view_mode()
+                .map(|mode| mode.to_string())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let positioned = snapshot
+                .items()
+                .iter()
+                .filter(|item| item.position.is_some())
+                .count();
+            report_status(&format!(
+                "WLDE Explorer Desktop IFolderView snapshot ready (view_gen={} changed={}): owner pid={} locator={} view_mode={} items={} positioned={}",
+                view_generation,
+                view_changed,
+                probe.owner_process_id(),
+                probe.location().as_str(),
+                view_mode,
+                snapshot.items().len(),
+                positioned
+            ));
+        }
+        Err(error) => report_status(&format!(
+            "WLDE Explorer Desktop IFolderView unavailable; native presentation remains unchanged: {error}"
+        )),
     }
 }
 
