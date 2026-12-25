@@ -445,3 +445,20 @@ but it cannot prove the caller actually flushed bytes to disk. CRC32 is an
 accidental-corruption check, not authentication. Adapter payloads must be
 minimal typed state; never place arbitrary paths, commands, pointers, handles,
 credentials, file contents or icon pixels in them.
+
+## Typed external-engine dispatch and presenter hand-off
+
+`wl_wlde` also exports `ExternalEngineCommand`, `ExternalEngineRequest`,
+`ExternalCommandDispatcher`, `ExternalEngineOutcome`, and
+`MonitorPresentationCoordinator` in `external_dispatch.rs`:
+
+- `ExternalEngineCommand` wraps only validated `LivelyInstall`, `RainmeterInstall`,
+  and `WallpaperEngineInstall` operations and constructs `std::process::Command`
+  argument arrays (never shell strings).
+- `ExternalCommandDispatcher::dispatch_with_timeout` spawns commands with a
+  bounded poll timeout, reports explicit exit-code / timeout / validation /
+  launch outcomes, and retains a bounded 64-entry dispatch history.
+- `MonitorPresentationCoordinator` tracks desired vs. confirmed per-monitor
+  presenters so `confirmed` only advances after an `Acknowledged` command
+  outcome.
+

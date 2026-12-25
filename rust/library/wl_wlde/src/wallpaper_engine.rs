@@ -193,15 +193,12 @@ impl WallpaperEngineInstall {
         )
     }
 
-    /// Sends Wallpaper Engine its documented openWallpaper control command.
-    ///
-    /// Wallpaper Engine should already be running. Steam subscriptions/downloads
-    /// are not initiated here. The optional monitor index is zero-based.
-    pub fn open_wallpaper(
+    /// Builds Wallpaper Engine's documented `-control openWallpaper -file <path>` command.
+    pub fn command_open_wallpaper(
         &self,
         target: &WallpaperTarget,
         monitor_index: Option<u32>,
-    ) -> Result<Child, WallpaperEngineError> {
+    ) -> Result<Command, WallpaperEngineError> {
         if !self.executable.is_file() {
             return Err(WallpaperEngineError::ExecutableNotFound);
         }
@@ -218,7 +215,19 @@ impl WallpaperEngineInstall {
         if let Some(index) = monitor_index {
             command.arg("-monitor").arg(index.to_string());
         }
-        command
+        Ok(command)
+    }
+
+    /// Sends Wallpaper Engine its documented openWallpaper control command.
+    ///
+    /// Wallpaper Engine should already be running. Steam subscriptions/downloads
+    /// are not initiated here. The optional monitor index is zero-based.
+    pub fn open_wallpaper(
+        &self,
+        target: &WallpaperTarget,
+        monitor_index: Option<u32>,
+    ) -> Result<Child, WallpaperEngineError> {
+        self.command_open_wallpaper(target, monitor_index)?
             .spawn()
             .map_err(|error| WallpaperEngineError::LaunchFailed(error.to_string()))
     }

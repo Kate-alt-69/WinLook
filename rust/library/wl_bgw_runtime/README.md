@@ -26,6 +26,11 @@ Shared runtime library for WinLook's BGW process and the current WLDE desktop-in
   with exclusive Windows file sharing (`share_mode(0)`), CRC32 frame integrity,
   `FlushFileBuffers` (`sync_all`) at every transaction boundary, torn-tail
   recovery, and fail-closed non-tail validation (M3 + M6 fault-injection tests).
+- Provides the M4 `DesktopBridgeAdapter` trait (`capture`, `apply`, `inspect`,
+  `restore`) and `DesktopBridgeTransactionRunner` coordinator that enforce the
+  write-ahead `Prepared` → `Applying` → `Committed` / `Restoring` → `Restored`
+  / `Conflict` protocol against `DesktopRestoreJournalStore`. No live Shell
+  mutation adapter is registered yet.
 - Reports aggregate filesystem/virtual-item counts and view-snapshot totals
   only; no Shell item names or filesystem paths are written to the BGW
   diagnostic channel. PIDL-derived IDs are session-only and are not passed into

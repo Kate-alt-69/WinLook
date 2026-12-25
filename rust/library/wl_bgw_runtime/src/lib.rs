@@ -11,6 +11,7 @@ use std::thread;
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 
+mod bridge_transaction;
 #[cfg(any(windows, test))]
 #[allow(dead_code)]
 mod desktop_icon_pipeline;
@@ -25,6 +26,10 @@ mod desktop_view_worker;
 mod event_router;
 mod native_event_pump;
 mod restore_journal_store;
+pub use bridge_transaction::{
+    AdapterCapturedState, AdapterObservedState, BridgeTransactionError, BridgeTransactionOutcome,
+    DesktopBridgeAdapter, DesktopBridgeTransactionRunner,
+};
 pub use desktop_store::{
     DesktopItemIdentityRecord, DesktopStateSnapshot, DesktopStateStore, DesktopStateStoreError,
 };
